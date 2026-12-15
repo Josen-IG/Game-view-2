@@ -8,23 +8,29 @@ balón, campo y jugadores para poder medir lo que se quiera. Ataca el
 problema del analista que tiene que ver todo el vídeo para hacer clips de
 los momentos destacados y tarda horas.
 
-**Estado: Paso 0 (medir antes de construir).** Todavía no hay modelo nuevo
-ni eventos automáticos. Este repo contiene solo el esqueleto mínimo:
-muestreo inteligente, troceado con solape y reanudación, interfaz de
-inferencia de modelo único, exportación de tracking y el entrenamiento
-preparado para correr manualmente en Colab (desactivado por defecto).
+**Estado: Paso 1 en preparación (ruta A elegida).** El 2026-12-15
+Josenrique eligió entrenar el modelo único afinando gegen-detector con
+su dataset en Colab, asumiendo Colab GPU como flujo oficial de
+entrenamiento y análisis completo (en CPU local este modelo es lento:
+~16 s/fotograma medidos; en local solo clips cortos). El notebook
+`notebooks/entrenar_en_colab.ipynb` está completo y listo para correr
+manualmente celda a celda, con el entrenamiento desactivado por
+defecto. Todavía no hay eventos automáticos.
 
 El repo anterior, Game-view, se queda como cantera: dataset, pesos e
 informes se rescatan de ahí cuando hagan falta. No se toca.
 
 ## Decisiones de partida (2026-12-15)
 
-- **Modelo único** preferido frente a dúo de dos modelos, por tiempo de
-  espera en partidos de 90 minutos. Base: lo bueno de gegen-detector en
-  balón (RF-DETR Medium; en contraste sobre el mismo clip, balón en 23/40
-  fotogramas sin falsos positivos evidentes, pero 16 s/fotograma en CPU) y
-  lo bueno del modelo propio en jugadores/árbitro (YOLO11n, 0,36
-  s/fotograma, balón 12/40 con 7 falsos positivos).
+- **Modelo único, ruta A (decidida el 2026-12-15):** afinar
+  gegen-detector (RF-DETR Medium) con el dataset propio en Colab,
+  frente al dúo de dos modelos, por tiempo de espera en partidos de
+  90 minutos. Base: lo bueno de gegen en balón (en contraste sobre el
+  mismo clip, balón en 23/40 fotogramas sin falsos positivos
+  evidentes, pero 16 s/fotograma en CPU) y lo bueno del dataset propio
+  en jugadores/árbitro (modelo_propio: 0,36 s/fotograma, balón 12/40
+  con 7 falsos positivos). Colab GPU es el flujo oficial de
+  entrenamiento y análisis completo.
 - **Muestreo inteligente:** barrido a 1 fps y pasada fina solo en ventanas
   calientes, con tope al disparador de balón perdido (sin tope, un
   detector débil gasta la pasada fina justo donde falla).
@@ -57,9 +63,14 @@ cd Game-view-2
 python -m pytest tests/ -q   # lógica pura, sin dependencias pesadas
 ```
 
-Entrenamiento: abrir `notebooks/entrenar_en_colab.ipynb` en Google Colab,
-ajustar las rutas de Drive y poner el interruptor `EJECUTAR_ENTRENAMIENTO`
-a `True` solo cuando se quiera entrenar de verdad. Por defecto no entrena.
+Entrenamiento: abrir `notebooks/entrenar_en_colab.ipynb` en Google Colab
+con GPU, ejecutar las celdas en orden y poner el interruptor
+`EJECUTAR_ENTRENAMIENTO` a `True` solo cuando se quiera entrenar de
+verdad. Por defecto no entrena. Necesita en Drive
+`MyDrive/Git Hub/dataset_yolo_propio_images.zip` (580.967.795 bytes);
+las etiquetas YOLO se clonan de Game-view y los pesos de gegen se
+descargan de Hugging Face dentro del notebook. El A/B final compara el
+modelo afinado contra gegen original y modelo_propio en validación.
 
 ## Licencias
 

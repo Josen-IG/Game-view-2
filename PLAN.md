@@ -17,10 +17,14 @@ siempre por delante: ver reglas anti-peso en el README.
 candidato sobre verdad humana, y modo de muestreo por defecto decidido
 (barrido 1 fps + fina en candidatos, o inteligente 1→5 fps).
 
-## Paso 1 — Modelo único
+## Paso 1 — Modelo único (ruta A decidida el 2026-12-15)
 
-- Afinar en Colab un solo modelo que visualice balón y jugadores,
-  partiendo de la base que gane el Paso 0 y con el dataset propio.
+- Afinar en Colab gegen-detector (RF-DETR Medium) con el dataset
+  propio, asumiendo Colab GPU como flujo oficial. Notebook completo en
+  `notebooks/entrenar_en_colab.ipynb`, entrenamiento desactivado por
+  defecto y lanzado manualmente por Josenrique. Conversión YOLO→COCO
+  en `src/dataset_coco.py` (split existente 3.899/975 o holdout de un
+  partido entero a `test/`), métricas A/B en `src/evaluacion.py`.
   Clases del dataset actual: `0=football, 1=player`. Portero y árbitro
   no son clases separadas todavía: o se derivan después (posición/color)
   o se re-etiqueta una parte; decidir con datos del Paso 0.
@@ -62,6 +66,6 @@ objetivo, con aciertos y falsos candidatos contados.
 
 - Nombre definitivo del proyecto (Game-view-2 es provisional).
 - Qué clip VEO de 10 minutos se anota en el Paso 0.
-- Flujo oficial: partido completo en Colab GPU o ~50 min/partido en
-  local con dos pasadas.
-- Umbral mínimo de balón confirmado para mostrar posesión.
+- Flujo oficial decidido: entrenamiento y partido completo en Colab
+  GPU (ruta A). Queda el umbral mínimo de balón confirmado para
+  mostrar posesión y confirmar el patrón de holdout si se usa.
