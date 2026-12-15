@@ -1,0 +1,25 @@
+# Pesos de modelos: viven en Drive, nunca en el repo
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# Vídeos y datos
+*.mp4
+*.mov
+*.mkv
+*.avi
+dataset/
+datos/
+clips/
+resultados/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Secretos y entorno
+.env
+*.env
