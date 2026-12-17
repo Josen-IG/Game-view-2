@@ -8,6 +8,14 @@ los pies de cada jugador, sin cajas ni números, y caja en el balón
 (el de más confianza por fotograma). Los huecos breves del balón se
 predicen y se marcan como estimados, nunca como observados.
 
+Con «Limitar al campo» (activado por defecto) se demarca el campo
+en cada fotograma muestreado por el verde del césped
+(src/campo.py) y lo que caiga fuera —la lámpara que se confunde
+con el balón, los jugadores del banquillo— se descarta antes del
+tracking, contado en el resumen. Si en un fotograma el campo no
+se puede demarcar con fiabilidad, en ese fotograma no se filtra
+nada. El contorno se dibuja fino y semitransparente en el vídeo.
+
 El vídeo anotado se reproduce a velocidad normal (fps originales,
 posiciones interpoladas entre muestras). Al terminar se descarga
 también el tracking JSON con IDs de jugador,
@@ -23,9 +31,11 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 import streamlit as st
 from PIL import Image
 
+from src.campo import estimar_campo, filtrar_entrada
 from src.lectura import (duracion_tramo_s, duracion_video_s,
                          ejecutar_con_reintento, extraer_tramo_ffmpeg,
                          formatear_minutos, fps_saneado)
@@ -62,6 +72,7 @@ st.markdown(
 
 COLOR_BALON = (0, 215, 255)    # amarillo (BGR)
 COLOR_JUGADOR = (255, 182, 56)  # celeste (BGR)
+COLOR_CAMPO = (255, 255, 255)   # contorno del campo, fino y tenue
 EXTENSIONES_VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 
 
@@ -101,14 +112,24 @@ def cargar_modelo():
     return RFDETRMedium(resolution=1344, pretrain_weights=ruta)
 
 
-def dibujar(fotograma, pies, balon):
+def dibujar(fotograma, pies, balon, poligono_campo=None):
     """Dibuja lo que devuelve posiciones_render para este fotograma.
 
     Jugadores: solo elipse en los pies, sin caja ni números. Balón
     observado: caja y confianza como hasta ahora. Balón estimado
     por predicción en un hueco breve: círculo con «estimado»,
-    distinto del observado para no confundirlos.
+    distinto del observado para no confundirlos. El contorno del
+    campo va fino y semitransparente para ver la delimitación sin
+    ensuciar la jugada.
     """
+    if poligono_campo:
+        alto_f, ancho_f = fotograma.shape[:2]
+        puntos = [[int(x * ancho_f), int(y * alto_f)]
+                  for x, y in poligono_campo]
+        capa = fotograma.copy()
+        cv2.polylines(capa, [np.array(puntos)],
+                      True, COLOR_CAMPO, 1, cv2.LINE_AA)
+        cv2.addWeighted(capa, 0.35, fotograma, 0.65, 0, fotograma)
     for pie in pies:
         centro = (int(pie["x"]), int(pie["y"]))
         radio_x = max(10, int(pie["ancho"] * 0.55))
@@ -132,7 +153,8 @@ def dibujar(fotograma, pies, balon):
                     cv2.LINE_AA)
     return fotograma
 
-def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
+def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso,
+             limitar_campo=True):
     # Ruta principal para tramos que no empiezan en el minuto 0:
     # recortar el tramo con ffmpeg (seek de entrada) y
     # analizar ese temporal desde su segundo 0. OpenCV no llegaba
@@ -152,14 +174,16 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
     try:
         return _analizar_tramo(ruta_video, ruta_lectura, inicio_s,
                                inicio_lectura_s, duracion_s,
-                               fps_muestreo, umbral, progreso)
+                               fps_muestreo, umbral, progreso,
+                               limitar_campo)
     finally:
         if ruta_tramo is not None:
             ruta_tramo.unlink(missing_ok=True)
 
 
 def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
-                    duracion_s, fps_muestreo, umbral, progreso):
+                    duracion_s, fps_muestreo, umbral, progreso,
+                    limitar_campo=True):
     modelo = cargar_modelo()
 
     def abrir():
@@ -199,6 +223,10 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
     # interpolando entre muestras y pintando el balón estimado.
     def pasada_inferencia(captura):
         entradas = []
+        poligonos = []  # polígono del campo por muestra, o None
+        campo_stats = {"fiables": 0, "no_fiables": 0,
+                       "descartados_balon": 0,
+                       "descartados_jugadores": 0}
         procesados = 0
         indice = 0
         tamano = [ancho, alto]
@@ -220,16 +248,35 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
             cajas = dets.xyxy.tolist() if getattr(dets, "xyxy", None) is not None else []
             confs = dets.confidence.tolist() if getattr(dets, "confidence", None) is not None else []
             clases = dets.class_id.tolist() if getattr(dets, "class_id", None) is not None else []
-            entradas.append(detecciones_desde_app(
+            entrada = detecciones_desde_app(
                 inicio_s + procesados / fps_muestreo,
-                cajas, confs, clases, tamano[0], tamano[1]))
+                cajas, confs, clases, tamano[0], tamano[1])
+            poligono = None
+            if limitar_campo:
+                # Campo de ESTE fotograma (la cámara se mueve):
+                # rejilla reducida, verde del césped, envolvente.
+                # Si no es fiable no se filtra nada en él.
+                reducido = cv2.resize(fotograma, (96, 54)).tolist()
+                campo = estimar_campo(reducido)
+                if campo["fiable"]:
+                    poligono = campo["poligono"]
+                    campo_stats["fiables"] += 1
+                    entrada, descartados = filtrar_entrada(
+                        entrada, poligono, activado=True)
+                    campo_stats["descartados_balon"] += descartados["balon"]
+                    campo_stats["descartados_jugadores"] += (
+                        descartados["jugadores"])
+                else:
+                    campo_stats["no_fiables"] += 1
+            poligonos.append(poligono)
+            entradas.append(entrada)
             procesados += 1
             progreso.progress(procesados / total,
                               text=f"Fotograma {procesados}/{total}")
             indice += 1
-        return entradas, procesados, tamano
+        return entradas, procesados, tamano, poligonos, campo_stats
 
-    (entradas, procesados, tamano), _metodo = ejecutar_con_reintento(
+    (entradas, procesados, tamano, poligonos, campo_stats), _metodo = ejecutar_con_reintento(
         abrir, inicio_lectura_s, fps_video, cv2, pasada_inferencia,
         es_vacio=lambda resultado: resultado[1] == 0,
         duracion_reportada_s=duracion_video)
@@ -251,6 +298,15 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
         entradas, video=Path(ruta_video).name,
         fps_muestreo=fps_muestreo, rellenar_balon=True)
     calidad = tracking["calidad"]
+    calidad.update({
+        "limitar_al_campo": bool(limitar_campo),
+        "fotogramas_campo_fiable": campo_stats["fiables"],
+        "fotogramas_campo_no_fiable": campo_stats["no_fiables"],
+        "descartados_fuera_campo": {
+            "balon": campo_stats["descartados_balon"],
+            "jugadores": campo_stats["descartados_jugadores"],
+        },
+    })
 
     # Segunda pasada: vídeo a velocidad normal. Se escriben TODOS
     # los fotogramas del tramo a los fps originales, interpolando
@@ -270,7 +326,11 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
                     break
                 posicion = dibujados / fps_video * fps_muestreo
                 pies, balon = posiciones_render(tracking, posicion, ancho, alto)
-                escritor.write(dibujar(fotograma, pies, balon))
+                indice_muestra = min(len(poligonos) - 1,
+                                     max(0, round(posicion)))
+                escritor.write(dibujar(
+                    fotograma, pies, balon,
+                    poligonos[indice_muestra] if poligonos else None))
                 dibujados += 1
         finally:
             escritor.release()
@@ -293,6 +353,11 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
         "cobertura_balon_estimado": calidad["pct_balon_estimado"],
         "jugadores_por_fotograma": calidad["jugadores_por_fotograma"],
         "segundos": time.time() - t0,
+        "limitar_campo": bool(limitar_campo),
+        "campo_fiables": campo_stats["fiables"],
+        "campo_no_fiables": campo_stats["no_fiables"],
+        "descartados_balon": campo_stats["descartados_balon"],
+        "descartados_jugadores": campo_stats["descartados_jugadores"],
     }, tracking
 
 st.title("⚽ Game-view-2 · gegen")
@@ -325,6 +390,14 @@ duracion_min = col2.slider("Duración (min)", min_value=1, max_value=5, value=5)
 fps_muestreo = col3.select_slider("Muestreo (fps)", options=[1, 2, 3, 5], value=2)
 umbral = col4.slider("Umbral de confianza", min_value=0.05, max_value=0.9, value=0.2, step=0.05)
 
+limitar_campo = st.toggle(
+    "Limitar al campo", value=True,
+    help="Demarca el campo por el verde del césped en cada fotograma "
+         "y descarta lo de fuera: la lámpara que se confunde con el "
+         "balón y los jugadores del banquillo. Si en un fotograma no "
+         "se puede demarcar bien, ahí no se filtra nada. Apágalo si "
+         "ves que la delimitación se come jugadores reales.")
+
 st.caption(
     f"Se analizarán {int(duracion_min * 60 * fps_muestreo)} fotogramas. "
     "En CPU esto es lento (gegen tardó ~16 s/fotograma en nuestras pruebas); "
@@ -349,7 +422,8 @@ if st.button("Analizar"):
                 ruta_video = ruta_tmp
             salida, resumen, tracking = analizar(
                 ruta_video, inicio_min * 60, duracion_min * 60,
-                fps_muestreo, umbral, st.progress(0.0, text="Empezando…"))
+                fps_muestreo, umbral, st.progress(0.0, text="Empezando…"),
+                limitar_campo=limitar_campo)
             st.session_state["salida"] = str(salida)
             st.session_state["resumen"] = resumen
             st.session_state["tracking_json"] = json.dumps(
@@ -373,6 +447,20 @@ if "salida" in st.session_state:
         "El observado es el balón que gegen vio de verdad. El total "
         "suma los huecos breves predichos, marcados «estimado» en el "
         "vídeo y en el tracking; nunca cuentan como observados.")
+    if resumen.get("limitar_campo"):
+        st.caption(
+            f"Campo delimitado en {resumen['campo_fiables']} de "
+            f"{resumen['campo_fiables'] + resumen['campo_no_fiables']} "
+            f"fotogramas muestreados (contorno blanco fino en el vídeo). "
+            f"Descartados fuera del campo: "
+            f"{resumen['descartados_jugadores']} detecciones de jugador "
+            f"(banquillo) y {resumen['descartados_balon']} de balón "
+            f"(p. ej. lámparas).")
+        if resumen["campo_no_fiables"]:
+            st.warning(
+                f"En {resumen['campo_no_fiables']} fotogramas no se pudo "
+                "demarcar el campo con fiabilidad y ahí no se filtró "
+                "nada, para no borrar jugadores reales.")
     datos = Path(st.session_state["salida"]).read_bytes()
     st.video(datos)
     d1, d2 = st.columns(2)

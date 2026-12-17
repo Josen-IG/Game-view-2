@@ -67,7 +67,16 @@ resumen enseña cobertura observada y total con estimado por
 separado, y se descarga el tracking JSON (`src/tracking.py`) junto
 al vídeo anotado, que se reproduce a velocidad normal: todos los
 fotogramas a los fps originales, con posiciones interpoladas entre
-muestras (el análisis sigue muestreado). Los pesos se descargan de Hugging Face
+muestras (el análisis sigue muestreado). Con **«Limitar al campo»**
+(activado por defecto) se demarca el campo en cada fotograma
+muestreado por el verde del césped (`src/campo.py`: segmentación,
+limpieza morfológica, componente mayor y envolvente con margen) y
+lo que caiga fuera —la lámpara que se confunde con el balón, los
+jugadores del banquillo— se descarta antes del tracking, contado
+en el resumen y en la calidad del JSON. El contorno va fino y
+semitransparente en el vídeo. Si en un fotograma el campo no se
+puede demarcar con fiabilidad, ahí no se filtra nada y se avisa:
+mejor una lámpara marcada que borrar jugadores reales. Los pesos se descargan de Hugging Face
 (`fattymango/gegen-detector`) al primer uso; no están en el repo.
 
 Para vídeos grandes (varios GB) usa la opción **«Ruta en mi PC»**:

@@ -1,0 +1,122 @@
+"""Tests de la delimitación del campo (src/campo.py).
+
+Fotogramas sintéticos nocturnos: césped verde con luz artificial,
+franja de banquillo/hormigón abajo, lámpara brillante arriba fuera
+del campo y una línea blanca sobre el césped. Sin pesos ni
+inferencia.
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.campo import estimar_campo, filtrar_entrada, punto_en_campo
+
+ANCHO, ALTO = 160, 90
+CESPED = (40, 110, 45)       # (b, g, r) verde nocturno
+CESPED_CLARO = (55, 135, 60)  # franja de siega
+HORMIGON = (90, 92, 95)      # banquillo / suelo
+LAMPARA = (230, 240, 255)    # foco blanco brillante
+LINEA = (200, 205, 200)      # línea blanca
+
+
+def fotograma_nocturno():
+    """Campo en trapecio: banda lejana y=18, cercana y=72.
+
+    Arriba queda la grada con una lámpara; abajo, el banquillo.
+    """
+    filas = []
+    for y in range(ALTO):
+        fila = []
+        # Bordes laterales del trapecio según la altura.
+        if y < 18:
+            izq, der = ANCHO, -1  # sin campo
+        else:
+            frac = (y - 18) / (72 - 18)
+            izq = int(35 - 30 * frac)
+            der = int(125 + 30 * frac)
+        for x in range(ANCHO):
+            if 18 <= y <= 72 and izq <= x <= der:
+                pixel = CESPED_CLARO if (x // 16) % 2 else CESPED
+                if x == 80:  # línea de medio campo
+                    pixel = LINEA
+            elif y > 72:
+                pixel = HORMIGON  # banquillo
+            else:
+                pixel = (35, 38, 45)  # grada oscura
+            fila.append(pixel)
+        filas.append(fila)
+    # Lámpara fuera del campo, arriba a la derecha.
+    for y in range(3, 9):
+        for x in range(138, 146):
+            filas[y][x] = LAMPARA
+    return filas
+
+
+def entrada(detecciones):
+    return {"t": 0.0, "ancho": 1920, "alto": 1080,
+            "detecciones": detecciones}
+
+
+def test_delimita_campo_nocturno_y_excluye_lampara_y_banquillo():
+    campo = estimar_campo(fotograma_nocturno())
+    assert campo["fiable"], campo
+    poligono = campo["poligono"]
+    # Centro del campo y balón entrando en portería (cerca del
+    # borde lejano, con el margen) quedan dentro.
+    assert punto_en_campo(poligono, 0.5, 0.5)
+    assert punto_en_campo(poligono, 0.5, 0.21)
+    # La lámpara (arriba a la derecha) y el banquillo (abajo)
+    # quedan fuera.
+    assert not punto_en_campo(poligono, 141 / ANCHO, 5 / ALTO)
+    assert not punto_en_campo(poligono, 0.5, 0.92)
+    assert not punto_en_campo(poligono, 0.05, 0.05)
+
+
+def test_filtro_descarta_balon_lampara_y_jugador_banquillo():
+    poligono = estimar_campo(fotograma_nocturno())["poligono"]
+    dets = [
+        # Balón real en el campo.
+        {"clase": 0, "caja": [950, 540, 970, 560], "confianza": 0.9},
+        # «Balón» que en realidad es la lámpara.
+        {"clase": 0, "caja": [1680, 50, 1700, 70], "confianza": 0.4},
+        # Jugador en el campo (pies dentro).
+        {"clase": 1, "caja": [600, 500, 660, 700], "confianza": 0.95},
+        # Jugador del banquillo (pies fuera, abajo).
+        {"clase": 1, "caja": [900, 880, 960, 1040], "confianza": 0.8},
+    ]
+    filtrada, descartados = filtrar_entrada(entrada(dets), poligono)
+    assert descartados == {"balon": 1, "jugadores": 1}
+    assert len(filtrada["detecciones"]) == 2
+    assert filtrada["detecciones"][0]["confianza"] == 0.9
+    assert filtrada["detecciones"][1]["confianza"] == 0.95
+
+
+def test_campo_no_fiable_no_filtra():
+    # Fotograma sin césped (p. ej. plano cerrado de la grada).
+    oscuro = [[(30, 32, 40)] * ANCHO for _ in range(ALTO)]
+    campo = estimar_campo(oscuro)
+    assert not campo["fiable"] and campo["poligono"] is None
+    dets = [{"clase": 1, "caja": [900, 880, 960, 1040], "confianza": 0.8}]
+    filtrada, descartados = filtrar_entrada(entrada(dets), campo["poligono"])
+    assert descartados == {"balon": 0, "jugadores": 0}
+    assert len(filtrada["detecciones"]) == 1
+
+
+def test_todo_verde_no_es_fiable():
+    todo_cesped = [[CESPED] * ANCHO for _ in range(ALTO)]
+    campo = estimar_campo(todo_cesped)
+    assert not campo["fiable"]
+
+
+def test_interruptor_apagado_no_filtra():
+    poligono = estimar_campo(fotograma_nocturno())["poligono"]
+    dets = [
+        {"clase": 0, "caja": [1680, 50, 1700, 70], "confianza": 0.4},
+        {"clase": 1, "caja": [900, 880, 960, 1040], "confianza": 0.8},
+    ]
+    filtrada, descartados = filtrar_entrada(
+        entrada(dets), poligono, activado=False)
+    assert descartados == {"balon": 0, "jugadores": 0}
+    assert len(filtrada["detecciones"]) == 2
