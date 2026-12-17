@@ -42,34 +42,6 @@ from src.lectura import (duracion_tramo_s, duracion_video_s,
 from src.tracking import (construir_tracking_desde_detecciones,
                           detecciones_desde_app, posiciones_render)
 
-st.set_page_config(page_title="Game-view-2 · gegen", page_icon="⚽", layout="wide")
-
-st.markdown(
-    """
-    <style>
-    .stApp { background: linear-gradient(160deg, #050b1e 0%, #0a1a3a 60%, #0d2450 100%); }
-    h1, h2, h3, p, label, .stMarkdown { color: #eaf2ff !important; }
-    .stButton > button {
-        background: linear-gradient(90deg, #1e90ff, #38b6ff);
-        color: white; border: 0; border-radius: 14px;
-        padding: 0.7rem 1.6rem; font-weight: 700; font-size: 1.05rem;
-    }
-    .stButton > button:hover { filter: brightness(1.15); }
-    [data-testid="stMetric"] {
-        background: rgba(56, 182, 255, 0.10);
-        border: 1px solid rgba(56, 182, 255, 0.35);
-        border-radius: 16px; padding: 0.8rem 1rem;
-    }
-    [data-testid="stFileUploader"] {
-        background: rgba(255,255,255,0.04);
-        border: 1px dashed rgba(56,182,255,0.5); border-radius: 16px;
-        padding: 0.6rem;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
 COLOR_BALON = (0, 215, 255)    # amarillo (BGR)
 COLOR_JUGADOR = (255, 182, 56)  # celeste (BGR)
 COLOR_CAMPO = (255, 255, 255)   # contorno del campo, fino y tenue
@@ -98,9 +70,12 @@ def resolver_fuente(modo, archivo, ruta_texto):
     return "subida", archivo, None
 
 
-@st.cache_resource(show_spinner="Descargando y cargando gegen-detector…")
-def cargar_modelo():
-    """Descarga los pesos de Hugging Face al primer uso y carga el modelo."""
+def cargar_modelo_sin_cache():
+    """Descarga los pesos de Hugging Face al primer uso y carga el modelo.
+
+    Sin caché de Streamlit, para reutilizarlo desde el cuaderno de
+    Colab (notebooks/probar_en_colab.ipynb).
+    """
     from huggingface_hub import hf_hub_download, list_repo_files
     from rfdetr import RFDETRMedium
 
@@ -110,6 +85,11 @@ def cargar_modelo():
         raise RuntimeError(f"No hay pesos .pth en fattymango/gegen-detector: {archivos}")
     ruta = hf_hub_download("fattymango/gegen-detector", pesos)
     return RFDETRMedium(resolution=1344, pretrain_weights=ruta)
+
+
+@st.cache_resource(show_spinner="Descargando y cargando gegen-detector…")
+def cargar_modelo():
+    return cargar_modelo_sin_cache()
 
 
 def dibujar(fotograma, pies, balon, poligono_campo=None):
@@ -396,121 +376,153 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
             campo_stats["jugadores_despues"] / max(1, procesados), 1),
     }, tracking
 
-st.title("⚽ Game-view-2 · gegen")
-st.caption("Elige un vídeo y míralo con círculo en los pies de cada jugador y caja en el balón. Solo gegen-detector, nada más.")
+def main():
+    st.set_page_config(page_title="Game-view-2 · gegen", page_icon="⚽", layout="wide")
 
-modo = st.radio(
-    "Vídeo del partido",
-    ["Ruta en mi PC (recomendado, vídeos grandes)", "Subir archivo"],
-    horizontal=True,
-)
-archivo = None
-ruta_texto = ""
-if modo.startswith("Ruta"):
-    ruta_texto = st.text_input(
-        "Ruta completa del vídeo en tu PC",
-        placeholder=r"C:\Videos\partido.mp4",
-        help="No se copia nada por el navegador: la app lee solo el tramo "
-             "de hasta 5 minutos que elijas. Ideal para vídeos de 5 GB.",
+    st.markdown(
+        """
+        <style>
+        .stApp { background: linear-gradient(160deg, #050b1e 0%, #0a1a3a 60%, #0d2450 100%); }
+        h1, h2, h3, p, label, .stMarkdown { color: #eaf2ff !important; }
+        .stButton > button {
+            background: linear-gradient(90deg, #1e90ff, #38b6ff);
+            color: white; border: 0; border-radius: 14px;
+            padding: 0.7rem 1.6rem; font-weight: 700; font-size: 1.05rem;
+        }
+        .stButton > button:hover { filter: brightness(1.15); }
+        [data-testid="stMetric"] {
+            background: rgba(56, 182, 255, 0.10);
+            border: 1px solid rgba(56, 182, 255, 0.35);
+            border-radius: 16px; padding: 0.8rem 1rem;
+        }
+        [data-testid="stFileUploader"] {
+            background: rgba(255,255,255,0.04);
+            border: 1px dashed rgba(56,182,255,0.5); border-radius: 16px;
+            padding: 0.6rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
     )
-else:
-    archivo = st.file_uploader(
-        "Vídeo del partido", type=["mp4", "mov", "mkv", "avi", "webm"],
-        help="Para vídeos de varios GB usa mejor «Ruta en mi PC»: subirlos "
-             "por el navegador copia el archivo entero y tarda mucho.",
+    st.title("⚽ Game-view-2 · gegen")
+    st.caption("Elige un vídeo y míralo con círculo en los pies de cada jugador y caja en el balón. Solo gegen-detector, nada más.")
+
+    modo = st.radio(
+        "Vídeo del partido",
+        ["Ruta en mi PC (recomendado, vídeos grandes)", "Subir archivo"],
+        horizontal=True,
     )
-
-col1, col2, col3, col4 = st.columns(4)
-inicio_min = col1.number_input("Minuto de inicio", min_value=0.0, value=0.0, step=1.0)
-duracion_min = col2.slider("Duración (min)", min_value=1, max_value=5, value=5)
-fps_muestreo = col3.select_slider("Muestreo (fps)", options=[1, 2, 3, 5], value=2)
-umbral = col4.slider("Umbral de confianza", min_value=0.05, max_value=0.9, value=0.2, step=0.05)
-
-limitar_campo = st.toggle(
-    "Limitar al campo", value=True,
-    help="Demarca el campo por el verde del césped en cada fotograma "
-         "y descarta lo de fuera: la lámpara que se confunde con el "
-         "balón y los jugadores del banquillo. Si en un fotograma no "
-         "se puede demarcar bien, ahí no se filtra nada. Apágalo si "
-         "ves que la delimitación se come jugadores reales.")
-
-st.caption(
-    f"Se analizarán {int(duracion_min * 60 * fps_muestreo)} fotogramas. "
-    "En CPU esto es lento (gegen tardó ~16 s/fotograma en nuestras pruebas); "
-    "con GPU va mucho más rápido. Para probar en CPU, baja la duración y el muestreo."
-)
-
-if st.button("Analizar"):
-    tipo, valor, error = resolver_fuente(modo, archivo, ruta_texto)
-    if error:
-        st.error(error)
+    archivo = None
+    ruta_texto = ""
+    if modo.startswith("Ruta"):
+        ruta_texto = st.text_input(
+            "Ruta completa del vídeo en tu PC",
+            placeholder=r"C:\Videos\partido.mp4",
+            help="No se copia nada por el navegador: la app lee solo el tramo "
+                 "de hasta 5 minutos que elijas. Ideal para vídeos de 5 GB.",
+        )
     else:
-        ruta_tmp = None
-        try:
-            if tipo == "ruta":
-                ruta_video = valor  # se lee en sitio, sin copiar el archivo
-            else:
-                with tempfile.NamedTemporaryFile(
-                        delete=False, suffix=Path(valor.name).suffix) as tmp:
-                    for trozo in iter(lambda: valor.read(1024 * 1024), b""):
-                        tmp.write(trozo)
-                    ruta_tmp = Path(tmp.name)
-                ruta_video = ruta_tmp
-            salida, resumen, tracking = analizar(
-                ruta_video, inicio_min * 60, duracion_min * 60,
-                fps_muestreo, umbral, st.progress(0.0, text="Empezando…"),
-                limitar_campo=limitar_campo)
-            st.session_state["salida"] = str(salida)
-            st.session_state["resumen"] = resumen
-            st.session_state["tracking_json"] = json.dumps(
-                tracking, ensure_ascii=False, indent=1)
-        except Exception as error:  # mensaje claro para el usuario, sin traceback
-            st.error(f"No se pudo analizar: {error}")
-        finally:
-            if ruta_tmp is not None:
-                ruta_tmp.unlink(missing_ok=True)
+        archivo = st.file_uploader(
+            "Vídeo del partido", type=["mp4", "mov", "mkv", "avi", "webm"],
+            help="Para vídeos de varios GB usa mejor «Ruta en mi PC»: subirlos "
+                 "por el navegador copia el archivo entero y tarda mucho.",
+        )
 
-if "salida" in st.session_state:
-    resumen = st.session_state["resumen"]
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Balón observado", f"{resumen['cobertura_balon']:.0f} %")
-    m2.metric("Balón total con estimado",
-              f"{resumen['cobertura_balon_total']:.0f} %",
-              delta=f"+{resumen['cobertura_balon_estimado']:.0f} % estimado")
-    m3.metric("Jugadores por fotograma", f"{resumen['jugadores_por_fotograma']:.1f}")
-    m4.metric("Tiempo de análisis", f"{resumen['segundos']:.0f} s")
+    col1, col2, col3, col4 = st.columns(4)
+    inicio_min = col1.number_input("Minuto de inicio", min_value=0.0, value=0.0, step=1.0)
+    duracion_min = col2.slider("Duración (min)", min_value=1, max_value=5, value=5)
+    fps_muestreo = col3.select_slider("Muestreo (fps)", options=[1, 2, 3, 5], value=2)
+    umbral = col4.slider("Umbral de confianza", min_value=0.05, max_value=0.9, value=0.2, step=0.05)
+
+    limitar_campo = st.toggle(
+        "Limitar al campo", value=True,
+        help="Demarca el campo por el verde del césped en cada fotograma "
+             "y descarta lo de fuera: la lámpara que se confunde con el "
+             "balón y los jugadores del banquillo. Si en un fotograma no "
+             "se puede demarcar bien, ahí no se filtra nada. Apágalo si "
+             "ves que la delimitación se come jugadores reales.")
+
     st.caption(
-        "El observado es el balón que gegen vio de verdad. El total "
-        "suma los huecos breves predichos, marcados «estimado» en el "
-        "vídeo y en el tracking; nunca cuentan como observados.")
-    if resumen.get("limitar_campo"):
+        f"Se analizarán {int(duracion_min * 60 * fps_muestreo)} fotogramas. "
+        "En CPU esto es lento (gegen tardó ~16 s/fotograma en nuestras pruebas); "
+        "con GPU va mucho más rápido. Para probar en CPU, baja la duración y el muestreo."
+    )
+
+    if st.button("Analizar"):
+        tipo, valor, error = resolver_fuente(modo, archivo, ruta_texto)
+        if error:
+            st.error(error)
+        else:
+            ruta_tmp = None
+            try:
+                if tipo == "ruta":
+                    ruta_video = valor  # se lee en sitio, sin copiar el archivo
+                else:
+                    with tempfile.NamedTemporaryFile(
+                            delete=False, suffix=Path(valor.name).suffix) as tmp:
+                        for trozo in iter(lambda: valor.read(1024 * 1024), b""):
+                            tmp.write(trozo)
+                        ruta_tmp = Path(tmp.name)
+                    ruta_video = ruta_tmp
+                salida, resumen, tracking = analizar(
+                    ruta_video, inicio_min * 60, duracion_min * 60,
+                    fps_muestreo, umbral, st.progress(0.0, text="Empezando…"),
+                    limitar_campo=limitar_campo)
+                st.session_state["salida"] = str(salida)
+                st.session_state["resumen"] = resumen
+                st.session_state["tracking_json"] = json.dumps(
+                    tracking, ensure_ascii=False, indent=1)
+            except Exception as error:  # mensaje claro para el usuario, sin traceback
+                st.error(f"No se pudo analizar: {error}")
+            finally:
+                if ruta_tmp is not None:
+                    ruta_tmp.unlink(missing_ok=True)
+
+    if "salida" in st.session_state:
+        resumen = st.session_state["resumen"]
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Balón observado", f"{resumen['cobertura_balon']:.0f} %")
+        m2.metric("Balón total con estimado",
+                  f"{resumen['cobertura_balon_total']:.0f} %",
+                  delta=f"+{resumen['cobertura_balon_estimado']:.0f} % estimado")
+        m3.metric("Jugadores por fotograma", f"{resumen['jugadores_por_fotograma']:.1f}")
+        m4.metric("Tiempo de análisis", f"{resumen['segundos']:.0f} s")
         st.caption(
-            f"Campo delimitado en {resumen['campo_fiables']} de "
-            f"{resumen['campo_fiables'] + resumen['campo_no_fiables']} "
-            f"fotogramas muestreados (contorno blanco fino en el vídeo). "
-            f"Descartados fuera del campo: "
-            f"{resumen['descartados_jugadores']} detecciones de jugador "
-            f"(banquillo) y {resumen['descartados_balon']} de balón "
-            f"(p. ej. lámparas). "
-            f"Cobertura de balón antes del filtro: "
-            f"{resumen['cobertura_balon_antes_filtro']:.0f} %; "
-            f"después: "
-            f"{resumen['cobertura_balon_despues_filtro']:.0f} %. "
-            f"Jugadores por fotograma antes/después: "
-            f"{resumen['jugadores_antes_filtro']:.1f} / "
-            f"{resumen['jugadores_despues_filtro']:.1f}.")
-        if resumen["campo_no_fiables"]:
-            st.warning(
-                f"En {resumen['campo_no_fiables']} fotogramas no se pudo "
-                "demarcar el campo con fiabilidad y ahí no se filtró "
-                "nada, para no borrar jugadores reales.")
-    datos = Path(st.session_state["salida"]).read_bytes()
-    st.video(datos)
-    d1, d2 = st.columns(2)
-    d1.download_button("⬇️ Descargar vídeo anotado", datos,
-                       file_name="video_gegen.mp4", mime="video/mp4")
-    if "tracking_json" in st.session_state:
-        d2.download_button("⬇️ Descargar tracking JSON",
-                           st.session_state["tracking_json"],
-                           file_name="tracking_gegen.json",
-                           mime="application/json")
+            "El observado es el balón que gegen vio de verdad. El total "
+            "suma los huecos breves predichos, marcados «estimado» en el "
+            "vídeo y en el tracking; nunca cuentan como observados.")
+        if resumen.get("limitar_campo"):
+            st.caption(
+                f"Campo delimitado en {resumen['campo_fiables']} de "
+                f"{resumen['campo_fiables'] + resumen['campo_no_fiables']} "
+                f"fotogramas muestreados (contorno blanco fino en el vídeo). "
+                f"Descartados fuera del campo: "
+                f"{resumen['descartados_jugadores']} detecciones de jugador "
+                f"(banquillo) y {resumen['descartados_balon']} de balón "
+                f"(p. ej. lámparas). "
+                f"Cobertura de balón antes del filtro: "
+                f"{resumen['cobertura_balon_antes_filtro']:.0f} %; "
+                f"después: "
+                f"{resumen['cobertura_balon_despues_filtro']:.0f} %. "
+                f"Jugadores por fotograma antes/después: "
+                f"{resumen['jugadores_antes_filtro']:.1f} / "
+                f"{resumen['jugadores_despues_filtro']:.1f}.")
+            if resumen["campo_no_fiables"]:
+                st.warning(
+                    f"En {resumen['campo_no_fiables']} fotogramas no se pudo "
+                    "demarcar el campo con fiabilidad y ahí no se filtró "
+                    "nada, para no borrar jugadores reales.")
+        datos = Path(st.session_state["salida"]).read_bytes()
+        st.video(datos)
+        d1, d2 = st.columns(2)
+        d1.download_button("⬇️ Descargar vídeo anotado", datos,
+                           file_name="video_gegen.mp4", mime="video/mp4")
+        if "tracking_json" in st.session_state:
+            d2.download_button("⬇️ Descargar tracking JSON",
+                               st.session_state["tracking_json"],
+                               file_name="tracking_gegen.json",
+                               mime="application/json")
+
+
+if __name__ == "__main__":
+    main()

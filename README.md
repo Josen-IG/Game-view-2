@@ -105,6 +105,14 @@ sigue funcionando con OpenCV, pero esos vídeos pueden fallar al
 saltar de minuto. Comprueba si lo tienes con `ffmpeg -version`;
 para tramos desde el minuto 0 no hace falta.
 
+**Probar sin PC, desde tablet o móvil:** cuaderno
+`notebooks/probar_en_colab.ipynb` — abrir en Colab con GPU T4,
+subir antes el vídeo a Drive, ejecutar las celdas en orden y
+cambiar solo la ruta del vídeo y el minuto de inicio. Reutiliza el
+mismo análisis de la app (campo, tracking, balón estimado, vídeo a
+velocidad normal) y deja vídeo anotado, tracking JSON y resumen en
+`Drive/Game-view-2-resultados`.
+
 Aviso honesto de velocidad: gegen es RF-DETR Medium a resolución 1344
 y en CPU tardó ~16 s/fotograma en nuestras pruebas, así que 5 minutos
 a 2 fps (600 fotogramas) en Streamlit Cloud o en un PC sin GPU serían
