@@ -1,3 +1,11 @@
-# Solo lógica pura en local. Las dependencias pesadas (torch, rfdetr,
-# ultralytics) se instalan en Colab desde el notebook de entrenamiento.
+# Demo Streamlit (app.py): subir vídeo y analizarlo solo con gegen.
+# torch lo instala rfdetr como dependencia; en local con GPU, instala
+# antes la rueda de torch de tu CUDA desde pytorch.org.
+streamlit>=1.37
+rfdetr
+huggingface_hub
+opencv-python-headless
+pillow
+
+# Lógica pura y tests del repo
 pytest>=8

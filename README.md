@@ -55,6 +55,27 @@ informes se rescatan de ahí cuando hagan falta. No se toca.
    «detecta goles solo» sin eso sería vender humo.
 6. Sin anotación humana no hay precisión/recall y no se inventan.
 
+## Demo Streamlit: subir vídeo y ver cajas de gegen
+
+`app.py` es solo eso: subes un vídeo, eliges minuto de inicio y un
+tramo de hasta 5 minutos, y lo ves anotado con cajas de jugadores
+(celeste) y balón (amarillo) detectadas únicamente por gegen-detector,
+con su cobertura de balón y jugadores por fotograma. Los pesos se
+descargan de Hugging Face (`fattymango/gegen-detector`) al primer uso;
+no están en el repo.
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Aviso honesto de velocidad: gegen es RF-DETR Medium a resolución 1344
+y en CPU tardó ~16 s/fotograma en nuestras pruebas, así que 5 minutos
+a 2 fps (600 fotogramas) en Streamlit Cloud o en un PC sin GPU serían
+horas: ahí no vale. Está pensada para local con GPU o para Colab; en
+CPU local, prueba con 1 minuto a 1 fps. No se promete ninguna
+velocidad no medida.
+
 ## Uso
 
 ```bash
