@@ -26,6 +26,8 @@ import cv2
 import streamlit as st
 from PIL import Image
 
+from src.lectura import (duracion_video_s, ejecutar_con_reintento,
+                         formatear_minutos, fps_saneado, validar_inicio)
 from src.tracking import (construir_tracking_desde_detecciones,
                           detecciones_desde_app, posiciones_render)
 
@@ -131,24 +133,43 @@ def dibujar(fotograma, pies, balon):
 
 def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
     modelo = cargar_modelo()
-    captura = cv2.VideoCapture(str(ruta_video))
-    if not captura.isOpened():
-        raise RuntimeError("No se pudo abrir el vídeo. Prueba con MP4 (H.264).")
-    fps_video = captura.get(cv2.CAP_PROP_FPS) or 25.0
-    ancho = int(captura.get(cv2.CAP_PROP_FRAME_WIDTH))
-    alto = int(captura.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    captura.set(cv2.CAP_PROP_POS_MSEC, inicio_s * 1000)
+
+    def abrir():
+        captura = cv2.VideoCapture(str(ruta_video))
+        if not captura.isOpened():
+            raise RuntimeError("No se pudo abrir el vídeo. Prueba con MP4 (H.264).")
+        return captura
+
+    # Metadatos primero: fps saneados (algunos MP4 reportan valores
+    # absurdos), duración real para validar el minuto de inicio y
+    # tamaño. El seek en sí se verifica en src/lectura.py: en vídeos
+    # grandes saltar a un minuto avanzado puede dejar la captura en
+    # el principio o pasado el final sin avisar.
+    captura = abrir()
+    try:
+        fps_video = fps_saneado(captura.get(cv2.CAP_PROP_FPS))
+        ancho = int(captura.get(cv2.CAP_PROP_FRAME_WIDTH))
+        alto = int(captura.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        duracion_video = duracion_video_s(
+            captura.get(cv2.CAP_PROP_FRAME_COUNT), fps_video)
+    finally:
+        captura.release()
+    validar_inicio(inicio_s, duracion_video)
+    if duracion_video is not None:
+        duracion_s = min(duracion_s, duracion_video - inicio_s)
 
     paso = max(1, round(fps_video / fps_muestreo))
     total = max(1, int(duracion_s * fps_muestreo))
-    procesados = 0
-    indice = 0
     t0 = time.time()
+
     # Primera pasada: inferencia muestreada. El vídeo se dibuja en
     # una segunda pasada a velocidad normal, ya con el tracking,
     # interpolando entre muestras y pintando el balón estimado.
-    entradas = []
-    try:
+    def pasada_inferencia(captura):
+        entradas = []
+        procesados = 0
+        indice = 0
+        tamano = [ancho, alto]
         while procesados < total:
             if indice % paso != 0:
                 # Fotograma no muestreado: grab() avanza sin decodificarlo
@@ -160,25 +181,34 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
             ok, fotograma = captura.read()
             if not ok:
                 break
-            if True:
-                rgb = cv2.cvtColor(fotograma, cv2.COLOR_BGR2RGB)
-                dets = modelo.predict(Image.fromarray(rgb), threshold=umbral)
-                cajas = dets.xyxy.tolist() if getattr(dets, "xyxy", None) is not None else []
-                confs = dets.confidence.tolist() if getattr(dets, "confidence", None) is not None else []
-                clases = dets.class_id.tolist() if getattr(dets, "class_id", None) is not None else []
-                detecciones = list(zip(cajas, confs, clases))
-                entradas.append(detecciones_desde_app(
-                    inicio_s + procesados / fps_muestreo,
-                    cajas, confs, clases, ancho, alto))
-                procesados += 1
-                progreso.progress(procesados / total,
-                                  text=f"Fotograma {procesados}/{total}")
+            if tamano[0] <= 0 or tamano[1] <= 0:
+                tamano[1], tamano[0] = fotograma.shape[:2]
+            rgb = cv2.cvtColor(fotograma, cv2.COLOR_BGR2RGB)
+            dets = modelo.predict(Image.fromarray(rgb), threshold=umbral)
+            cajas = dets.xyxy.tolist() if getattr(dets, "xyxy", None) is not None else []
+            confs = dets.confidence.tolist() if getattr(dets, "confidence", None) is not None else []
+            clases = dets.class_id.tolist() if getattr(dets, "class_id", None) is not None else []
+            entradas.append(detecciones_desde_app(
+                inicio_s + procesados / fps_muestreo,
+                cajas, confs, clases, tamano[0], tamano[1]))
+            procesados += 1
+            progreso.progress(procesados / total,
+                              text=f"Fotograma {procesados}/{total}")
             indice += 1
-    finally:
-        captura.release()
+        return entradas, procesados, tamano
+
+    (entradas, procesados, tamano), _metodo = ejecutar_con_reintento(
+        abrir, inicio_s, fps_video, cv2, pasada_inferencia,
+        es_vacio=lambda resultado: resultado[1] == 0)
+    ancho, alto = tamano
 
     if procesados == 0:
-        raise RuntimeError("No se leyó ningún fotograma en ese tramo. Revisa el minuto de inicio.")
+        detalle = (f" El vídeo dura {formatear_minutos(duracion_video)} min."
+                   if duracion_video is not None else "")
+        raise RuntimeError(
+            f"No se leyó ningún fotograma desde el minuto "
+            f"{formatear_minutos(inicio_s)} ni avanzando fotograma a "
+            f"fotograma.{detalle} Prueba con otro minuto de inicio.")
 
     # Tracking: mejor balón por fotograma y predicción de huecos
     # breves, marcada estimada y nunca contada como observada.
@@ -191,25 +221,34 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
     # los fotogramas del tramo a los fps originales, interpolando
     # pies y balón entre muestras (el análisis sigue muestreado).
     salida = Path(tempfile.mkstemp(suffix="_gegen.mp4")[1])
-    captura = cv2.VideoCapture(str(ruta_video))
-    captura.set(cv2.CAP_PROP_POS_MSEC, inicio_s * 1000)
-    escritor = cv2.VideoWriter(
-        str(salida), cv2.VideoWriter_fourcc(*"mp4v"), fps_video,
-        (ancho, alto))
     total_video = max(1, int(round(duracion_s * fps_video)))
-    dibujados = 0
-    try:
-        while dibujados < total_video:
-            ok, fotograma = captura.read()
-            if not ok:
-                break
-            posicion = dibujados / fps_video * fps_muestreo
-            pies, balon = posiciones_render(tracking, posicion, ancho, alto)
-            escritor.write(dibujar(fotograma, pies, balon))
-            dibujados += 1
-    finally:
-        captura.release()
-        escritor.release()
+
+    def pasada_render(captura):
+        escritor = cv2.VideoWriter(
+            str(salida), cv2.VideoWriter_fourcc(*"mp4v"), fps_video,
+            (ancho, alto))
+        dibujados = 0
+        try:
+            while dibujados < total_video:
+                ok, fotograma = captura.read()
+                if not ok:
+                    break
+                posicion = dibujados / fps_video * fps_muestreo
+                pies, balon = posiciones_render(tracking, posicion, ancho, alto)
+                escritor.write(dibujar(fotograma, pies, balon))
+                dibujados += 1
+        finally:
+            escritor.release()
+        return dibujados
+
+    dibujados, _metodo = ejecutar_con_reintento(
+        abrir, inicio_s, fps_video, cv2, pasada_render,
+        es_vacio=lambda resultado: resultado == 0)
+    if dibujados == 0:
+        raise RuntimeError(
+            "Se analizaron los fotogramas pero no se pudo releer el "
+            f"tramo desde el minuto {formatear_minutos(inicio_s)} para "
+            "dibujar el vídeo. Prueba con otro minuto de inicio.")
 
     return salida, {
         "fotogramas": procesados,
@@ -219,7 +258,6 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
         "jugadores_por_fotograma": calidad["jugadores_por_fotograma"],
         "segundos": time.time() - t0,
     }, tracking
-
 
 st.title("⚽ Game-view-2 · gegen")
 st.caption("Elige un vídeo y míralo con círculo en los pies de cada jugador y caja en el balón. Solo gegen-detector, nada más.")
