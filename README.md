@@ -76,7 +76,9 @@ jugadores del banquillo— se descarta antes del tracking, contado
 en el resumen y en la calidad del JSON. El contorno va fino y
 semitransparente en el vídeo. Si en un fotograma el campo no se
 puede demarcar con fiabilidad, ahí no se filtra nada y se avisa:
-mejor una lámpara marcada que borrar jugadores reales. Los pesos se descargan de Hugging Face
+mejor una lámpara marcada que borrar jugadores reales. La segmentación admite el césped verde grisáceo de luz cálida nocturna (rojo ≈ verde, azul muy por debajo) y el balón en el aire sobre la banda lejana no se descarta. El resumen muestra la cobertura de balón antes y después del filtro.
+
+Delimitación por niveles (idea de Josenrique: «si estamos finos en lo del campo, lo demás va a mejorar»): **1. campo** (hecho, arriba); **2. porterías** (preparado: `zonas_porteria` en `src/campo.py` recorta los extremos del polígono como zonas candidatas y van en la calidad del tracking JSON; el balón dentro del arco cuenta como dentro, y a futuro cruzar el borde exterior de la zona será la señal candidata de gol, sin detección de eventos todavía); **después**, cuando el campo sea fino en vídeos reales: áreas (grande/pequeña) como subzonas de los extremos para tiros y llegadas, banda y zona de banquillo como franja exterior declarada (fuera del campo pero identificada, no solo descartada), y exclusión del marcador de TV y logos en las esquinas para que ningún gráfico se confunda con balón o jugador. Cada nivel entra solo si se mide en vídeo real sin comerse detecciones buenas. Los pesos se descargan de Hugging Face
 (`fattymango/gegen-detector`) al primer uso; no están en el repo.
 
 Para vídeos grandes (varios GB) usa la opción **«Ruta en mi PC»**:

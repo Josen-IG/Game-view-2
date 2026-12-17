@@ -35,7 +35,7 @@ import numpy as np
 import streamlit as st
 from PIL import Image
 
-from src.campo import estimar_campo, filtrar_entrada
+from src.campo import estimar_campo, filtrar_entrada, zonas_porteria
 from src.lectura import (duracion_tramo_s, duracion_video_s,
                          ejecutar_con_reintento, extraer_tramo_ffmpeg,
                          formatear_minutos, fps_saneado)
@@ -226,7 +226,11 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
         poligonos = []  # polígono del campo por muestra, o None
         campo_stats = {"fiables": 0, "no_fiables": 0,
                        "descartados_balon": 0,
-                       "descartados_jugadores": 0}
+                       "descartados_jugadores": 0,
+                       "fotogramas_balon_antes": 0,
+                       "fotogramas_balon_despues": 0,
+                       "jugadores_antes": 0,
+                       "jugadores_despues": 0}
         procesados = 0
         indice = 0
         tamano = [ancho, alto]
@@ -251,6 +255,14 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
             entrada = detecciones_desde_app(
                 inicio_s + procesados / fps_muestreo,
                 cajas, confs, clases, tamano[0], tamano[1])
+            # Cobertura antes del filtro, para ver su efecto real
+            # en el resumen y no atribuirle bajadas ajenas.
+            campo_stats["fotogramas_balon_antes"] += any(
+                int(d.get("clase", -1)) == 0
+                for d in entrada["detecciones"])
+            campo_stats["jugadores_antes"] += sum(
+                int(d.get("clase", -1)) != 0
+                for d in entrada["detecciones"])
             poligono = None
             if limitar_campo:
                 # Campo de ESTE fotograma (la cámara se mueve):
@@ -268,6 +280,12 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
                         descartados["jugadores"])
                 else:
                     campo_stats["no_fiables"] += 1
+            campo_stats["fotogramas_balon_despues"] += any(
+                int(d.get("clase", -1)) == 0
+                for d in entrada["detecciones"])
+            campo_stats["jugadores_despues"] += sum(
+                int(d.get("clase", -1)) != 0
+                for d in entrada["detecciones"])
             poligonos.append(poligono)
             entradas.append(entrada)
             procesados += 1
@@ -306,6 +324,14 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
             "balon": campo_stats["descartados_balon"],
             "jugadores": campo_stats["descartados_jugadores"],
         },
+        "pct_balon_antes_filtro_campo": round(
+            100.0 * campo_stats["fotogramas_balon_antes"]
+            / max(1, procesados), 1),
+        "zonas_porteria_candidatas": zonas_porteria(
+            next((p for p in reversed(poligonos) if p), None)),
+        "pct_balon_despues_filtro_campo": round(
+            100.0 * campo_stats["fotogramas_balon_despues"]
+            / max(1, procesados), 1),
     })
 
     # Segunda pasada: vídeo a velocidad normal. Se escriben TODOS
@@ -358,6 +384,16 @@ def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
         "campo_no_fiables": campo_stats["no_fiables"],
         "descartados_balon": campo_stats["descartados_balon"],
         "descartados_jugadores": campo_stats["descartados_jugadores"],
+        "cobertura_balon_antes_filtro": round(
+            100.0 * campo_stats["fotogramas_balon_antes"]
+            / max(1, procesados), 1),
+        "cobertura_balon_despues_filtro": round(
+            100.0 * campo_stats["fotogramas_balon_despues"]
+            / max(1, procesados), 1),
+        "jugadores_antes_filtro": round(
+            campo_stats["jugadores_antes"] / max(1, procesados), 1),
+        "jugadores_despues_filtro": round(
+            campo_stats["jugadores_despues"] / max(1, procesados), 1),
     }, tracking
 
 st.title("⚽ Game-view-2 · gegen")
@@ -455,7 +491,14 @@ if "salida" in st.session_state:
             f"Descartados fuera del campo: "
             f"{resumen['descartados_jugadores']} detecciones de jugador "
             f"(banquillo) y {resumen['descartados_balon']} de balón "
-            f"(p. ej. lámparas).")
+            f"(p. ej. lámparas). "
+            f"Cobertura de balón antes del filtro: "
+            f"{resumen['cobertura_balon_antes_filtro']:.0f} %; "
+            f"después: "
+            f"{resumen['cobertura_balon_despues_filtro']:.0f} %. "
+            f"Jugadores por fotograma antes/después: "
+            f"{resumen['jugadores_antes_filtro']:.1f} / "
+            f"{resumen['jugadores_despues_filtro']:.1f}.")
         if resumen["campo_no_fiables"]:
             st.warning(
                 f"En {resumen['campo_no_fiables']} fotogramas no se pudo "

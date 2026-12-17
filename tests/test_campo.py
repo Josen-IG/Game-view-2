@@ -11,7 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.campo import estimar_campo, filtrar_entrada, punto_en_campo
+from src.campo import (balon_en_campo, estimar_campo, filtrar_entrada,
+                       punto_en_campo)
 
 ANCHO, ALTO = 160, 90
 CESPED = (40, 110, 45)       # (b, g, r) verde nocturno
@@ -120,3 +121,52 @@ def test_interruptor_apagado_no_filtra():
         entrada(dets), poligono, activado=False)
     assert descartados == {"balon": 0, "jugadores": 0}
     assert len(filtrada["detecciones"]) == 2
+
+
+def test_fotograma_real_minuto25_cesped_grisaceo():
+    """Captura real de Josenrique (recortada, 480x253).
+
+    Césped nocturno verde grisáceo con luz cálida (r ≈ g): con
+    los umbrales anteriores solo salía un 7 % de verde y el
+    campo era «no fiable» en 545 fotogramas.
+    """
+    from PIL import Image
+    # La captura va en base64 porque la subida a GitHub por
+    # snapshot solo admite texto; se decodifica al vuelo.
+    import base64, io
+    ruta = (Path(__file__).parent / "fixtures"
+            / "campo_real_minuto25.jpg.b64")
+    datos = base64.b64decode(ruta.read_text())
+    imagen = Image.open(io.BytesIO(datos)).convert("RGB").resize((96, 54))
+    fotograma = [[(imagen.getpixel((x, y))[2],
+                   imagen.getpixel((x, y))[1],
+                   imagen.getpixel((x, y))[0])
+                  for x in range(96)] for y in range(54)]
+    campo = estimar_campo(fotograma)
+    assert campo["fiable"], campo
+    poligono = campo["poligono"]
+    # Jugadores reales (pies) y portero dentro; banquillo al
+    # fondo, lámpara y edificios fuera.
+    assert punto_en_campo(poligono, 0.42, 0.78)
+    assert punto_en_campo(poligono, 0.58, 0.84)
+    assert punto_en_campo(poligono, 0.235, 0.65)
+    assert not punto_en_campo(poligono, 0.42, 0.51)   # banquillo
+    assert not punto_en_campo(poligono, 0.13, 0.46)   # lámpara
+    assert not punto_en_campo(poligono, 0.82, 0.37)   # edificio
+    # Balón en el aire sobre la banda lejana: dentro con la
+    # tolerancia aérea; la lámpara sigue fuera como balón.
+    assert balon_en_campo(poligono, 0.405, 0.55)
+    assert not balon_en_campo(poligono, 0.13, 0.46)
+
+
+def test_zonas_porteria_en_los_extremos():
+    from src.campo import balon_en_zona_porteria, zonas_porteria
+    poligono = estimar_campo(fotograma_nocturno())["poligono"]
+    zonas = zonas_porteria(poligono)
+    assert zonas["izquierda"] and zonas["derecha"]
+    # Balón pegado a cada extremo, a media altura: en zona.
+    assert balon_en_zona_porteria(poligono, 0.10, 0.7) == "izquierda"
+    assert balon_en_zona_porteria(poligono, 0.93, 0.7) == "derecha"
+    # Centro del campo: en ninguna.
+    assert balon_en_zona_porteria(poligono, 0.5, 0.5) is None
+    assert zonas_porteria(None) == {"izquierda": None, "derecha": None}

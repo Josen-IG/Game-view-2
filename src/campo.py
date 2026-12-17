@@ -34,13 +34,24 @@ sintéticos.
 
 from collections import deque
 
-# Exceso de verde mínimo (2g - r - b) para considerar césped, y
-# dominancia mínima del verde sobre cada otro canal. Con luz
-# artificial nocturna el césped sigue siendo lo más verde de la
-# imagen; una lámpara (blanca o amarilla) tiene r >= g y queda
-# fuera, igual que el hormigón o la ropa del banquillo.
-EXCESO_VERDE_MIN = 18
-DOMINANCIA_VERDE_MIN = 6
+# Exceso de verde mínimo (2g - r - b) para considerar césped.
+# OJO con la luz cálida nocturna (fotograma real de Josenrique,
+# minuto 25, 2026-12-17): el césped se ve verde grisáceo con
+# r ≈ g y b muy por debajo (p. ej. RGB 134,135,106); exigir que
+# el verde dominara al rojo por 6 dejaba solo un 7 % de «verde»
+# y el campo se declaraba no fiable en 545 fotogramas. Lo que
+# separa el césped de lámpara, banquillo y edificios es el
+# exceso de verde y que el azul quede claramente por debajo;
+# el rojo puede igualar al verde o pasarlo por un pelo.
+EXCESO_VERDE_MIN = 15
+DOMINANCIA_SOBRE_ROJO_MIN = -4
+DOMINANCIA_SOBRE_AZUL_MIN = 10
+# El balón en el aire se proyecta por encima de la banda lejana
+# en la imagen: sin tolerancia, el filtro descartaba balones
+# reales y bajaba la cobertura. Se acepta balón hasta esta
+# fracción de alto por encima del borde superior del campo en
+# su x; una lámpara queda mucho más arriba y sigue fuera.
+TOLERANCIA_BALON_AIRE = 0.07
 # Fracción de verde fiable: por debajo no hay campo que demarcar;
 # si casi todo es verde, el polígono sería la imagen entera y
 # filtrar no aportaría nada (y podría borrar por el margen).
@@ -56,8 +67,8 @@ MARGEN_DEFECTO = 0.015
 def _es_cesped(pixel):
     b, g, r = pixel[0], pixel[1], pixel[2]
     return (2 * g - r - b >= EXCESO_VERDE_MIN
-            and g - r >= DOMINANCIA_VERDE_MIN
-            and g - b >= DOMINANCIA_VERDE_MIN)
+            and g - r >= DOMINANCIA_SOBRE_ROJO_MIN
+            and g - b >= DOMINANCIA_SOBRE_AZUL_MIN)
 
 
 def _mascara_verde(fotograma):
@@ -241,6 +252,76 @@ def punto_en_campo(poligono, x, y):
     return dentro
 
 
+def balon_en_campo(poligono, x, y):
+    """True si el balón está en el campo o en el aire sobre él.
+
+    Dentro del polígono, o por encima de su borde superior en
+    esa x hasta TOLERANCIA_BALON_AIRE (balón aéreo sobre la
+    banda lejana). Una lámpara fuera del campo queda mucho más
+    arriba y sigue descartada.
+    """
+    if punto_en_campo(poligono, x, y):
+        return True
+    cruces = []
+    n = len(poligono)
+    for i in range(n):
+        x1, y1 = poligono[i]
+        x2, y2 = poligono[(i + 1) % n]
+        if (x1 > x) != (x2 > x):
+            cruces.append(y1 + (x - x1) * (y2 - y1) / (x2 - x1))
+    if not cruces:
+        return False
+    borde_superior = min(cruces)
+    return borde_superior - TOLERANCIA_BALON_AIRE <= y < borde_superior
+
+
+def _recortar_x(poligono, x_limite, quedarse_izquierda):
+    """Recorta el polígono por una vertical (Sutherland-Hodgman)."""
+    def dentro(p):
+        return p[0] <= x_limite if quedarse_izquierda else p[0] >= x_limite
+    salida = []
+    for i in range(len(poligono)):
+        actual, anterior = poligono[i], poligono[i - 1]
+        if dentro(actual) != dentro(anterior):
+            t = (x_limite - anterior[0]) / (actual[0] - anterior[0])
+            salida.append([x_limite,
+                           anterior[1] + t * (actual[1] - anterior[1])])
+        if dentro(actual):
+            salida.append(list(actual))
+    return salida
+
+
+def zonas_porteria(poligono, ancho_frac=0.09):
+    """Zonas candidatas de portería: los extremos del campo.
+
+    Sin detectar eventos todavía: recorta el polígono del campo
+    en sus dos extremos (9 % del ancho visible a cada lado).
+    El balón dentro de una zona extrema ya cuenta como dentro
+    del campo; a futuro, cruzar el borde exterior de la zona
+    con el balón bajo será la señal candidata de gol, a
+    confirmar con la portería real localizada. Si la cámara no
+    ve un extremo, esa zona es solo el borde visible, no una
+    portería: por eso «candidatas».
+    """
+    if not poligono or len(poligono) < 3:
+        return {"izquierda": None, "derecha": None}
+    xs = [p[0] for p in poligono]
+    x_min, x_max = min(xs), max(xs)
+    ancho = (x_max - x_min) * ancho_frac
+    izquierda = _recortar_x(poligono, x_min + ancho, True)
+    derecha = _recortar_x(poligono, x_max - ancho, False)
+    return {"izquierda": izquierda or None,
+            "derecha": derecha or None}
+
+
+def balon_en_zona_porteria(poligono, x, y):
+    """'izquierda'/'derecha' si el balón está en una zona extrema."""
+    for lado, zona in zonas_porteria(poligono).items():
+        if zona and punto_en_campo(zona, x, y):
+            return lado
+    return None
+
+
 def filtrar_entrada(entrada, poligono, activado=True):
     """Descarta detecciones fuera del campo en un fotograma.
 
@@ -265,7 +346,9 @@ def filtrar_entrada(entrada, poligono, activado=True):
         cx = (x1 + x2) / 2.0 / ancho
         es_balon = int(det.get("clase", -1)) == 0
         cy = ((y1 + y2) / 2.0 if es_balon else y2) / alto
-        if punto_en_campo(poligono, cx, cy):
+        dentro = (balon_en_campo(poligono, cx, cy) if es_balon
+                  else punto_en_campo(poligono, cx, cy))
+        if dentro:
             quedan.append(det)
         elif es_balon:
             descartados["balon"] += 1
