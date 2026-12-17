@@ -55,14 +55,20 @@ informes se rescatan de ahí cuando hagan falta. No se toca.
    «detecta goles solo» sin eso sería vender humo.
 6. Sin anotación humana no hay precisión/recall y no se inventan.
 
-## Demo Streamlit: subir vídeo y ver cajas de gegen
+## Demo Streamlit: subir vídeo y ver gegen
 
 `app.py` es solo eso: eliges un vídeo, el minuto de inicio y un
-tramo de hasta 5 minutos, y lo ves anotado con cajas de jugadores
-(celeste) y balón (amarillo) detectadas únicamente por gegen-detector,
-con su cobertura de balón y jugadores por fotograma. Los pesos se
-descargan de Hugging Face (`fattymango/gegen-detector`) al primer uso;
-no están en el repo.
+tramo de hasta 5 minutos, y lo ves anotado únicamente por
+gegen-detector: círculo celeste en los pies de cada jugador (sin
+cajas ni números, para no tapar la visibilidad) y caja amarilla en
+el balón de más confianza por fotograma. Los huecos breves del balón
+se predicen y se marcan «estimado», nunca como observados; el
+resumen enseña cobertura observada y total con estimado por
+separado, y se descarga el tracking JSON (`src/tracking.py`) junto
+al vídeo anotado, que se reproduce a velocidad normal: todos los
+fotogramas a los fps originales, con posiciones interpoladas entre
+muestras (el análisis sigue muestreado). Los pesos se descargan de Hugging Face
+(`fattymango/gegen-detector`) al primer uso; no están en el repo.
 
 Para vídeos grandes (varios GB) usa la opción **«Ruta en mi PC»**:
 pegas la ruta completa del archivo (p. ej. `C:\Videos\partido.mp4`) y

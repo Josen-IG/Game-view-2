@@ -2,13 +2,22 @@
 
 Elige un vídeo (ruta local en tu PC, recomendado para vídeos de varios
 GB, o subida por el navegador para archivos pequeños), un tramo de
-hasta 5 minutos y míralo anotado con cajas de jugadores y balón
-detectadas solo por gegen-detector (RF-DETR Medium,
-fattymango/gegen-detector, AGPL-3.0).
+hasta 5 minutos y míralo anotado solo con gegen-detector (RF-DETR
+Medium, fattymango/gegen-detector, AGPL-3.0): círculo discreto en
+los pies de cada jugador, sin cajas ni números, y caja en el balón
+(el de más confianza por fotograma). Los huecos breves del balón se
+predicen y se marcan como estimados, nunca como observados.
+
+El vídeo anotado se reproduce a velocidad normal (fps originales,
+posiciones interpoladas entre muestras). Al terminar se descarga
+también el tracking JSON con IDs de jugador,
+trayectoria del balón y calidad declarada (cobertura observada y
+total con estimado por separado).
 
 Nada más: sin eventos, sin posesión, sin pantallas extra.
 """
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -16,6 +25,9 @@ from pathlib import Path
 import cv2
 import streamlit as st
 from PIL import Image
+
+from src.tracking import (construir_tracking_desde_detecciones,
+                          detecciones_desde_app, posiciones_render)
 
 st.set_page_config(page_title="Game-view-2 · gegen", page_icon="⚽", layout="wide")
 
@@ -86,17 +98,36 @@ def cargar_modelo():
     return RFDETRMedium(resolution=1344, pretrain_weights=ruta)
 
 
-def dibujar(fotograma, detecciones):
-    for (x1, y1, x2, y2), confianza, clase in detecciones:
-        es_balon = int(clase) == 0
-        color = COLOR_BALON if es_balon else COLOR_JUGADOR
-        etiqueta = f"{'balon' if es_balon else 'jugador'} {confianza:.2f}"
-        p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
-        cv2.rectangle(fotograma, p1, p2, color, 3 if es_balon else 2)
-        cv2.putText(fotograma, etiqueta, (p1[0], max(18, p1[1] - 6)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA)
-    return fotograma
+def dibujar(fotograma, pies, balon):
+    """Dibuja lo que devuelve posiciones_render para este fotograma.
 
+    Jugadores: solo elipse en los pies, sin caja ni números. Balón
+    observado: caja y confianza como hasta ahora. Balón estimado
+    por predicción en un hueco breve: círculo con «estimado»,
+    distinto del observado para no confundirlos.
+    """
+    for pie in pies:
+        centro = (int(pie["x"]), int(pie["y"]))
+        radio_x = max(10, int(pie["ancho"] * 0.55))
+        radio_y = max(4, int(radio_x * 0.28))
+        cv2.ellipse(fotograma, centro, (radio_x, radio_y), 0, 0, 360,
+                    COLOR_JUGADOR, 2, cv2.LINE_AA)
+    if balon is not None and balon["tipo"] == "observado":
+        x1, y1, x2, y2 = balon["caja"]
+        p1, p2 = (int(x1), int(y1)), (int(x2), int(y2))
+        cv2.rectangle(fotograma, p1, p2, COLOR_BALON, 3)
+        cv2.putText(fotograma, f"balon {balon['confianza']:.2f}",
+                    (p1[0], max(18, p1[1] - 6)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, COLOR_BALON, 2,
+                    cv2.LINE_AA)
+    elif balon is not None:
+        centro = (int(balon["x"]), int(balon["y"]))
+        cv2.circle(fotograma, centro, 12, COLOR_BALON, 2, cv2.LINE_AA)
+        cv2.putText(fotograma, "estimado",
+                    (centro[0] + 14, max(18, centro[1] - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, COLOR_BALON, 2,
+                    cv2.LINE_AA)
+    return fotograma
 
 def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
     modelo = cargar_modelo()
@@ -108,17 +139,15 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
     alto = int(captura.get(cv2.CAP_PROP_FRAME_HEIGHT))
     captura.set(cv2.CAP_PROP_POS_MSEC, inicio_s * 1000)
 
-    salida = Path(tempfile.mkstemp(suffix="_gegen.mp4")[1])
-    escritor = cv2.VideoWriter(
-        str(salida), cv2.VideoWriter_fourcc(*"mp4v"), fps_muestreo, (ancho, alto))
-
     paso = max(1, round(fps_video / fps_muestreo))
     total = max(1, int(duracion_s * fps_muestreo))
-    con_balon = 0
-    jugadores_total = 0
     procesados = 0
     indice = 0
     t0 = time.time()
+    # Primera pasada: inferencia muestreada. El vídeo se dibuja en
+    # una segunda pasada a velocidad normal, ya con el tracking,
+    # interpolando entre muestras y pintando el balón estimado.
+    entradas = []
     try:
         while procesados < total:
             if indice % paso != 0:
@@ -138,30 +167,62 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
                 confs = dets.confidence.tolist() if getattr(dets, "confidence", None) is not None else []
                 clases = dets.class_id.tolist() if getattr(dets, "class_id", None) is not None else []
                 detecciones = list(zip(cajas, confs, clases))
-                if any(int(c) == 0 for _, _, c in detecciones):
-                    con_balon += 1
-                jugadores_total += sum(1 for _, _, c in detecciones if int(c) == 1)
-                escritor.write(dibujar(fotograma, detecciones))
+                entradas.append(detecciones_desde_app(
+                    inicio_s + procesados / fps_muestreo,
+                    cajas, confs, clases, ancho, alto))
                 procesados += 1
                 progreso.progress(procesados / total,
                                   text=f"Fotograma {procesados}/{total}")
             indice += 1
     finally:
         captura.release()
-        escritor.release()
 
     if procesados == 0:
         raise RuntimeError("No se leyó ningún fotograma en ese tramo. Revisa el minuto de inicio.")
+
+    # Tracking: mejor balón por fotograma y predicción de huecos
+    # breves, marcada estimada y nunca contada como observada.
+    tracking = construir_tracking_desde_detecciones(
+        entradas, video=Path(ruta_video).name,
+        fps_muestreo=fps_muestreo, rellenar_balon=True)
+    calidad = tracking["calidad"]
+
+    # Segunda pasada: vídeo a velocidad normal. Se escriben TODOS
+    # los fotogramas del tramo a los fps originales, interpolando
+    # pies y balón entre muestras (el análisis sigue muestreado).
+    salida = Path(tempfile.mkstemp(suffix="_gegen.mp4")[1])
+    captura = cv2.VideoCapture(str(ruta_video))
+    captura.set(cv2.CAP_PROP_POS_MSEC, inicio_s * 1000)
+    escritor = cv2.VideoWriter(
+        str(salida), cv2.VideoWriter_fourcc(*"mp4v"), fps_video,
+        (ancho, alto))
+    total_video = max(1, int(round(duracion_s * fps_video)))
+    dibujados = 0
+    try:
+        while dibujados < total_video:
+            ok, fotograma = captura.read()
+            if not ok:
+                break
+            posicion = dibujados / fps_video * fps_muestreo
+            pies, balon = posiciones_render(tracking, posicion, ancho, alto)
+            escritor.write(dibujar(fotograma, pies, balon))
+            dibujados += 1
+    finally:
+        captura.release()
+        escritor.release()
+
     return salida, {
         "fotogramas": procesados,
-        "cobertura_balon": 100.0 * con_balon / procesados,
-        "jugadores_por_fotograma": jugadores_total / procesados,
+        "cobertura_balon": calidad["pct_balon_observado"],
+        "cobertura_balon_total": calidad["pct_balon_total"],
+        "cobertura_balon_estimado": calidad["pct_balon_estimado"],
+        "jugadores_por_fotograma": calidad["jugadores_por_fotograma"],
         "segundos": time.time() - t0,
-    }
+    }, tracking
 
 
 st.title("⚽ Game-view-2 · gegen")
-st.caption("Elige un vídeo y míralo con cajas de jugadores y balón. Solo gegen-detector, nada más.")
+st.caption("Elige un vídeo y míralo con círculo en los pies de cada jugador y caja en el balón. Solo gegen-detector, nada más.")
 
 modo = st.radio(
     "Vídeo del partido",
@@ -212,11 +273,13 @@ if st.button("Analizar"):
                         tmp.write(trozo)
                     ruta_tmp = Path(tmp.name)
                 ruta_video = ruta_tmp
-            salida, resumen = analizar(
+            salida, resumen, tracking = analizar(
                 ruta_video, inicio_min * 60, duracion_min * 60,
                 fps_muestreo, umbral, st.progress(0.0, text="Empezando…"))
             st.session_state["salida"] = str(salida)
             st.session_state["resumen"] = resumen
+            st.session_state["tracking_json"] = json.dumps(
+                tracking, ensure_ascii=False, indent=1)
         except Exception as error:  # mensaje claro para el usuario, sin traceback
             st.error(f"No se pudo analizar: {error}")
         finally:
@@ -225,11 +288,24 @@ if st.button("Analizar"):
 
 if "salida" in st.session_state:
     resumen = st.session_state["resumen"]
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Fotogramas con balón", f"{resumen['cobertura_balon']:.0f} %")
-    m2.metric("Jugadores por fotograma", f"{resumen['jugadores_por_fotograma']:.1f}")
-    m3.metric("Tiempo de análisis", f"{resumen['segundos']:.0f} s")
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Balón observado", f"{resumen['cobertura_balon']:.0f} %")
+    m2.metric("Balón total con estimado",
+              f"{resumen['cobertura_balon_total']:.0f} %",
+              delta=f"+{resumen['cobertura_balon_estimado']:.0f} % estimado")
+    m3.metric("Jugadores por fotograma", f"{resumen['jugadores_por_fotograma']:.1f}")
+    m4.metric("Tiempo de análisis", f"{resumen['segundos']:.0f} s")
+    st.caption(
+        "El observado es el balón que gegen vio de verdad. El total "
+        "suma los huecos breves predichos, marcados «estimado» en el "
+        "vídeo y en el tracking; nunca cuentan como observados.")
     datos = Path(st.session_state["salida"]).read_bytes()
     st.video(datos)
-    st.download_button("⬇️ Descargar vídeo anotado", datos,
+    d1, d2 = st.columns(2)
+    d1.download_button("⬇️ Descargar vídeo anotado", datos,
                        file_name="video_gegen.mp4", mime="video/mp4")
+    if "tracking_json" in st.session_state:
+        d2.download_button("⬇️ Descargar tracking JSON",
+                           st.session_state["tracking_json"],
+                           file_name="tracking_gegen.json",
+                           mime="application/json")
