@@ -4,10 +4,12 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.lectura import (abrir_posicionada, duracion_tramo_s,
+from src.lectura import (abrir_posicionada, avanzar_hasta,
+                         comando_ffmpeg_tramo, duracion_tramo_s,
                          duracion_video_s, ejecutar_con_reintento,
-                         fps_saneado, inicio_fuera_segun_metadatos,
-                         posicionar, validar_inicio)
+                         extraer_tramo_ffmpeg, fps_saneado,
+                         inicio_fuera_segun_metadatos, posicionar,
+                         validar_inicio)
 
 CV2 = SimpleNamespace(CAP_PROP_POS_MSEC=0, CAP_PROP_POS_FRAMES=1)
 FPS = 25.0
@@ -213,6 +215,89 @@ def test_inicio_cero_no_busca_nada():
     captura = CapturaFalsa(seek="ignorado")
     assert posicionar(captura, 0.0, FPS, CV2)
     assert captura.posicion == 0 and captura.grabs == 0
+
+
+class CapturaFpsMentiroso(CapturaFalsa):
+    """Vídeo real de 2 horas a 30 fps cuyos metadatos mienten:
+    fps reportado 5 y frame_count de 5,0 min. POS_MSEC dice la
+    verdad; contar fotogramas con el fps falso aterrizaría en el
+    minuto ~4, no en el 25."""
+
+    FPS_REAL = 30.0
+
+    def __init__(self, duracion_s=7200.0):
+        self.total = int(duracion_s * self.FPS_REAL)
+        self.posicion = 0
+        self.seek = "ignorado"
+        self.grabs = 0
+        self.liberada = False
+
+    def get(self, propiedad):
+        if propiedad == CV2.CAP_PROP_POS_MSEC:
+            return self.posicion / self.FPS_REAL * 1000.0
+        return float(self.posicion)
+
+
+def test_avance_secuencial_manda_por_tiempo_real_no_por_conteo():
+    # Con fps de metadatos 5, contar daría 7.500 fotogramas
+    # (minuto ~4 real). Avanzando por POS_MSEC se llega al 25.
+    captura = CapturaFpsMentiroso()
+    assert avanzar_hasta(captura, 25 * 60.0, 5.0, CV2)
+    assert abs(captura.posicion / 30.0 - 25 * 60.0) <= 1.0
+
+
+def test_avance_secuencial_eof_real_antes_del_minuto():
+    captura = CapturaFalsa(duracion_s=600.0, seek="ignorado")
+    assert not avanzar_hasta(captura, 25 * 60.0, FPS, CV2)
+
+
+def test_comando_ffmpeg_seek_de_entrada_y_copia():
+    comando = comando_ffmpeg_tramo(
+        "ffmpeg", "partido.mp4", 25 * 60.0, 300.0, "tramo.mp4")
+    assert comando.index("-ss") < comando.index("-i")
+    assert "1500.000" in comando
+    assert comando[comando.index("-t") + 1] == "300.000"
+    copia = comando_ffmpeg_tramo(
+        "ffmpeg", "partido.mp4", 25 * 60.0, 300.0, "tramo.mp4",
+        recodificar=False)
+    assert copia[copia.index("-c") + 1] == "copy"
+
+
+def test_extraer_tramo_ffmpeg_con_stub(tmp_path=None):
+    import tempfile
+    from pathlib import Path
+    from types import SimpleNamespace as NS
+    destino = Path(tempfile.mkdtemp()) / "tramo.mp4"
+    comandos = []
+
+    def ejecutar_falso(comando, **kwargs):
+        comandos.append(comando)
+        Path(comando[-1]).write_bytes(b"video")
+        return NS(returncode=0)
+
+    resultado = extraer_tramo_ffmpeg(
+        "partido.mp4", 25 * 60.0, 300.0, destino=destino,
+        ejecutar=ejecutar_falso, buscar=lambda nombre: "ffmpeg")
+    assert resultado == destino and destino.stat().st_size > 0
+    assert len(comandos) == 1  # recodificar bastó, sin copia
+
+
+def test_extraer_tramo_sin_ffmpeg_devuelve_none():
+    assert extraer_tramo_ffmpeg(
+        "partido.mp4", 25 * 60.0, 300.0,
+        buscar=lambda nombre: None) is None
+
+
+def test_extraer_tramo_ffmpeg_falla_y_no_deja_temporal():
+    import tempfile
+    from pathlib import Path
+    from types import SimpleNamespace as NS
+    destino = Path(tempfile.mkdtemp()) / "tramo.mp4"
+    resultado = extraer_tramo_ffmpeg(
+        "partido.mp4", 25 * 60.0, 300.0, destino=destino,
+        ejecutar=lambda comando, **kw: NS(returncode=1),
+        buscar=lambda nombre: "ffmpeg")
+    assert resultado is None and not destino.exists()
 
 
 if __name__ == "__main__":

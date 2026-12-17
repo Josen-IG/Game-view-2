@@ -83,6 +83,17 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+**ffmpeg recomendado para vídeos grandes:** si el tramo no empieza
+en el minuto 0, la app recorta primero ese tramo con ffmpeg
+(seek de entrada, recodifica solo el tramo) y lo analiza desde su
+segundo 0. Es la ruta fiable cuando los metadatos del vídeo
+mienten —p. ej. un MP4 de 2 horas que declara durar 5,0 min—,
+porque el seek de OpenCV se para donde el contenedor cree que
+acaba el vídeo y no llega a minutos avanzados. Sin ffmpeg la app
+sigue funcionando con OpenCV, pero esos vídeos pueden fallar al
+saltar de minuto. Comprueba si lo tienes con `ffmpeg -version`;
+para tramos desde el minuto 0 no hace falta.
+
 Aviso honesto de velocidad: gegen es RF-DETR Medium a resolución 1344
 y en CPU tardó ~16 s/fotograma en nuestras pruebas, así que 5 minutos
 a 2 fps (600 fotogramas) en Streamlit Cloud o en un PC sin GPU serían

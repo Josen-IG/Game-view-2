@@ -27,8 +27,8 @@ import streamlit as st
 from PIL import Image
 
 from src.lectura import (duracion_tramo_s, duracion_video_s,
-                         ejecutar_con_reintento, formatear_minutos,
-                         fps_saneado)
+                         ejecutar_con_reintento, extraer_tramo_ffmpeg,
+                         formatear_minutos, fps_saneado)
 from src.tracking import (construir_tracking_desde_detecciones,
                           detecciones_desde_app, posiciones_render)
 
@@ -133,10 +133,37 @@ def dibujar(fotograma, pies, balon):
     return fotograma
 
 def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
+    # Ruta principal para tramos que no empiezan en el minuto 0:
+    # recortar el tramo con ffmpeg (seek de entrada) y
+    # analizar ese temporal desde su segundo 0. OpenCV no llegaba
+    # al minuto 25 de un vídeo de 2 horas cuyos metadatos dicen
+    # 5,0 min: su seek y su grab() se paran donde el contenedor
+    # cree que acaba. Si ffmpeg no está o falla, se lee el vídeo
+    # original con OpenCV como hasta ahora.
+    ruta_tramo = None
+    ruta_lectura = ruta_video
+    inicio_lectura_s = inicio_s
+    if inicio_s > 1.0:
+        progreso.progress(0.0, text="Recortando el tramo con ffmpeg…")
+        ruta_tramo = extraer_tramo_ffmpeg(ruta_video, inicio_s, duracion_s)
+        if ruta_tramo is not None:
+            ruta_lectura = ruta_tramo
+            inicio_lectura_s = 0.0
+    try:
+        return _analizar_tramo(ruta_video, ruta_lectura, inicio_s,
+                               inicio_lectura_s, duracion_s,
+                               fps_muestreo, umbral, progreso)
+    finally:
+        if ruta_tramo is not None:
+            ruta_tramo.unlink(missing_ok=True)
+
+
+def _analizar_tramo(ruta_video, ruta_lectura, inicio_s, inicio_lectura_s,
+                    duracion_s, fps_muestreo, umbral, progreso):
     modelo = cargar_modelo()
 
     def abrir():
-        captura = cv2.VideoCapture(str(ruta_video))
+        captura = cv2.VideoCapture(str(ruta_lectura))
         if not captura.isOpened():
             raise RuntimeError("No se pudo abrir el vídeo. Prueba con MP4 (H.264).")
         return captura
@@ -160,7 +187,8 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
     # supera, se intenta igualmente (seek verificado y, si falla,
     # avance secuencial) y manda lo que se lea de verdad. El tramo
     # solo se recorta con esa duración si es coherente con el inicio.
-    duracion_s = duracion_tramo_s(duracion_s, inicio_s, duracion_video)
+    duracion_s = duracion_tramo_s(duracion_s, inicio_lectura_s,
+                                  duracion_video)
 
     paso = max(1, round(fps_video / fps_muestreo))
     total = max(1, int(duracion_s * fps_muestreo))
@@ -202,7 +230,7 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
         return entradas, procesados, tamano
 
     (entradas, procesados, tamano), _metodo = ejecutar_con_reintento(
-        abrir, inicio_s, fps_video, cv2, pasada_inferencia,
+        abrir, inicio_lectura_s, fps_video, cv2, pasada_inferencia,
         es_vacio=lambda resultado: resultado[1] == 0,
         duracion_reportada_s=duracion_video)
     ancho, alto = tamano
@@ -249,7 +277,7 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
         return dibujados
 
     dibujados, _metodo = ejecutar_con_reintento(
-        abrir, inicio_s, fps_video, cv2, pasada_render,
+        abrir, inicio_lectura_s, fps_video, cv2, pasada_render,
         es_vacio=lambda resultado: resultado == 0,
         duracion_reportada_s=duracion_video)
     if dibujados == 0:

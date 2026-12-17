@@ -23,9 +23,25 @@ Reglas de este módulo:
 Sin pesos ni inferencia: solo posicionamiento de la captura. El
 módulo ``cv2`` se pasa como parámetro para poder probarlo con
 capturas falsas sin OpenCV instalado.
+
+Tercera vuelta (minuto 25 en vídeo de 2 horas con metadatos de
+5,0 min): ni el seek ni el avance secuencial de OpenCV llegaban.
+El avance contaba fotogramas con el fps de metadatos y ``grab()``
+se detiene donde el contenedor dice que acaba el vídeo, así que
+contar no sirve si fps/frame_count mienten. Ahora el avance
+secuencial manda por tiempo real de fotograma (``CAP_PROP_POS_MSEC``
+tras cada ``grab()``) y, como ruta principal para tramos que no
+empiezan en el minuto 0, el tramo se extrae antes con ffmpeg
+(seek de entrada, ``-c copy``), que lee el contenedor por su
+cuenta y no se cree la duración falsa. Si ffmpeg no está o
+falla, se cae a OpenCV.
 """
 
 import math
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 # Cuánto puede quedar el seek por detrás del inicio y aun así
 # corregirse avanzando con grab() sin reabrir (fotogramas clave).
@@ -102,12 +118,61 @@ def _posicion_s(captura, cv2):
     return 0.0
 
 
-def _avanzar(captura, fotogramas):
-    """Avanza con grab() sin decodificar; False si se acaba el vídeo."""
-    for _ in range(max(0, int(fotogramas))):
+def _posicion_real_s(captura, cv2):
+    """Tiempo real del fotograma actual según POS_MSEC, o None.
+
+    None si el backend no lo reporta (0 o no finito): en ese caso
+    no hay reloj fiable y toca contar fotogramas."""
+    mseg = captura.get(cv2.CAP_PROP_POS_MSEC)
+    if mseg is not None and math.isfinite(mseg) and mseg > 0:
+        return mseg / 1000.0
+    return None
+
+
+def avanzar_hasta(captura, inicio_s, fps_video, cv2):
+    """Avanza con grab() hasta el inicio del tramo. True si llega.
+
+    Manda el tiempo real de fotograma (POS_MSEC), no el conteo:
+    si el fps de metadatos miente, contar ``inicio * fps``
+    fotogramas aterriza en otro minuto, y si el frame_count
+    miente, ``grab()`` puede pararse donde el contenedor cree
+    que acaba el vídeo. Solo se cuenta como último recurso,
+    cuando POS_MSEC no avanza pese a los grab(). False solo si
+    hay EOF real antes del minuto pedido.
+    """
+    fps = fps_saneado(fps_video)
+    # Tolerancia mínima: POS_MSEC es el reloj real y pasarse un
+    # fotograma es aceptable; quedarse medio segundo antes, no.
+    tolerancia_s = 0.001
+    objetivo_fotogramas = int(round(inicio_s * fps))
+    # Tope de seguridad: ni con fps real muy distinto del saneado
+    # debería hacer falta agarrar más fotogramas que esto.
+    max_grabs = max(objetivo_fotogramas * 8, objetivo_fotogramas + 1000)
+    contados = 0
+    ultima_posicion = None
+    grabs_sin_avance = 0
+    modo_conteo = False
+    while contados <= max_grabs:
+        posicion = _posicion_real_s(captura, cv2)
+        if posicion is not None and posicion >= inicio_s - tolerancia_s:
+            return True
+        if modo_conteo and contados >= objetivo_fotogramas:
+            return True
         if not captura.grab():
-            return False
-    return True
+            # EOF real: solo vale si ya estábamos en el tramo.
+            posicion = _posicion_real_s(captura, cv2)
+            return (posicion is not None
+                    and posicion >= inicio_s - tolerancia_s)
+        contados += 1
+        if posicion is not None and posicion != ultima_posicion:
+            ultima_posicion = posicion
+            grabs_sin_avance = 0
+        else:
+            grabs_sin_avance += 1
+            if grabs_sin_avance > max(50, int(fps * 2)):
+                # POS_MSEC no se mueve: sin reloj, a contar.
+                modo_conteo = True
+    return False
 
 
 def posicionar(captura, inicio_s, fps_video, cv2, secuencial=False):
@@ -127,7 +192,7 @@ def posicionar(captura, inicio_s, fps_video, cv2, secuencial=False):
 
     if secuencial:
         captura.set(cv2.CAP_PROP_POS_FRAMES, 0)
-        return _avanzar(captura, objetivo_fotograma)
+        return avanzar_hasta(captura, inicio_s, fps, cv2)
 
     for propiedad, valor in ((cv2.CAP_PROP_POS_FRAMES, objetivo_fotograma),
                              (cv2.CAP_PROP_POS_MSEC, inicio_s * 1000.0)):
@@ -142,9 +207,9 @@ def posicionar(captura, inicio_s, fps_video, cv2, secuencial=False):
         if abs(posicion - inicio_s) <= tolerancia_s:
             return True
         if inicio_s - MAX_AVANCE_TRAS_SEEK_S <= posicion < inicio_s:
-            # Aterrizó en un fotograma clave anterior: avanzar el resto.
-            return _avanzar(captura,
-                            int(round((inicio_s - posicion) * fps)))
+            # Aterrizó en un fotograma clave anterior: avanzar el
+            # resto por tiempo real, no contando fotogramas.
+            return avanzar_hasta(captura, inicio_s, fps, cv2)
     return False
 
 
@@ -216,3 +281,67 @@ def ejecutar_con_reintento(abrir, inicio_s, fps_video, cv2, operacion,
         return operacion(captura), "secuencial"
     finally:
         captura.release()
+
+
+def comando_ffmpeg_tramo(ffmpeg, ruta_video, inicio_s, duracion_s,
+                         destino, recodificar=False):
+    """Comando para recortar el tramo con seek de entrada.
+
+    ``-ss`` antes de ``-i`` salta por el índice del contenedor sin
+    decodificar lo anterior: rápido incluso en vídeos de varios GB
+    y no se cree la duración falsa de los metadatos. Se recodifica
+    solo el tramo (preset ultrafast) porque con ``-c copy`` el
+    corte empieza en el fotograma clave anterior y el análisis
+    contaría fotogramas desde ahí, analizando minutos que no son
+    los pedidos (comprobado: tramo de 5 s pedido en el segundo 25
+    salió de 10 s desde el 20). La copia queda como último
+    recurso si recodificar falla.
+    """
+    comando = [ffmpeg, "-nostdin", "-v", "error",
+               "-ss", f"{inicio_s:.3f}", "-i", str(ruta_video),
+               "-t", f"{duracion_s:.3f}", "-map", "0:v:0", "-an"]
+    if recodificar:
+        comando += ["-c:v", "libx264", "-preset", "ultrafast",
+                    "-crf", "18", "-pix_fmt", "yuv420p"]
+    else:
+        comando += ["-c", "copy", "-avoid_negative_ts", "make_zero"]
+    comando += ["-y", str(destino)]
+    return comando
+
+
+def extraer_tramo_ffmpeg(ruta_video, inicio_s, duracion_s, destino=None,
+                         ejecutar=None, buscar=None):
+    """Recorta el tramo a un temporal con ffmpeg. Path o None.
+
+    None si ffmpeg no está instalado o si el recorte falla: el
+    llamador cae entonces a la lectura con OpenCV. No hace falta
+    para tramos desde el minuto 0, pero para vídeos grandes con
+    metadatos mentirosos es la ruta fiable. Quien llama borra el
+    temporal al terminar.
+    """
+    buscar = buscar or shutil.which
+    ffmpeg = buscar("ffmpeg")
+    if not ffmpeg:
+        return None
+    ejecutar = ejecutar or subprocess.run
+    if destino is None:
+        fd, nombre = tempfile.mkstemp(suffix="_tramo.mp4")
+        import os
+        os.close(fd)
+        destino = Path(nombre)
+        destino.unlink(missing_ok=True)
+    destino = Path(destino)
+    for recodificar in (True, False):
+        comando = comando_ffmpeg_tramo(
+            ffmpeg, ruta_video, inicio_s, duracion_s, destino,
+            recodificar=recodificar)
+        try:
+            resultado = ejecutar(comando, capture_output=True,
+                                 text=True, timeout=900)
+        except (OSError, subprocess.SubprocessError):
+            break
+        if (getattr(resultado, "returncode", 1) == 0
+                and destino.is_file() and destino.stat().st_size > 0):
+            return destino
+    destino.unlink(missing_ok=True)
+    return None
