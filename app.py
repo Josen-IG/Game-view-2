@@ -1,8 +1,10 @@
 """Game-view-2 · Demo gegen-detector.
 
-Sube un vídeo, elige un tramo de hasta 5 minutos y míralo anotado con
-cajas de jugadores y balón detectadas solo por gegen-detector
-(RF-DETR Medium, fattymango/gegen-detector, AGPL-3.0).
+Elige un vídeo (ruta local en tu PC, recomendado para vídeos de varios
+GB, o subida por el navegador para archivos pequeños), un tramo de
+hasta 5 minutos y míralo anotado con cajas de jugadores y balón
+detectadas solo por gegen-detector (RF-DETR Medium,
+fattymango/gegen-detector, AGPL-3.0).
 
 Nada más: sin eventos, sin posesión, sin pantallas extra.
 """
@@ -45,6 +47,29 @@ st.markdown(
 
 COLOR_BALON = (0, 215, 255)    # amarillo (BGR)
 COLOR_JUGADOR = (255, 182, 56)  # celeste (BGR)
+EXTENSIONES_VIDEO = {".mp4", ".mov", ".mkv", ".avi", ".webm"}
+
+
+def resolver_fuente(modo, archivo, ruta_texto):
+    """Decide de dónde sale el vídeo. Devuelve (tipo, valor, error).
+
+    tipo "ruta": valor es la Path local (sin copiar nada; ideal para
+    vídeos de varios GB). tipo "subida": valor es el archivo subido.
+    Si algo falta o no vale, tipo es None y error explica qué pasa.
+    """
+    if modo.startswith("Ruta"):
+        texto = (ruta_texto or "").strip().strip('"').strip("'")
+        if not texto:
+            return None, None, "Pega la ruta completa del vídeo en tu PC."
+        ruta = Path(texto).expanduser()
+        if ruta.suffix.lower() not in EXTENSIONES_VIDEO:
+            return None, None, "Esa ruta no parece un vídeo (mp4, mov, mkv, avi o webm)."
+        if not ruta.is_file():
+            return None, None, f"No existe ese archivo en este PC: {ruta}"
+        return "ruta", ruta, None
+    if archivo is None:
+        return None, None, "Sube un vídeo o cambia a «Ruta en mi PC»."
+    return "subida", archivo, None
 
 
 @st.cache_resource(show_spinner="Descargando y cargando gegen-detector…")
@@ -96,10 +121,17 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
     t0 = time.time()
     try:
         while procesados < total:
+            if indice % paso != 0:
+                # Fotograma no muestreado: grab() avanza sin decodificarlo
+                # entero, así un vídeo de varios GB no se lee completo.
+                if not captura.grab():
+                    break
+                indice += 1
+                continue
             ok, fotograma = captura.read()
             if not ok:
                 break
-            if indice % paso == 0:
+            if True:
                 rgb = cv2.cvtColor(fotograma, cv2.COLOR_BGR2RGB)
                 dets = modelo.predict(Image.fromarray(rgb), threshold=umbral)
                 cajas = dets.xyxy.tolist() if getattr(dets, "xyxy", None) is not None else []
@@ -129,9 +161,28 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
 
 
 st.title("⚽ Game-view-2 · gegen")
-st.caption("Sube un vídeo y míralo con cajas de jugadores y balón. Solo gegen-detector, nada más.")
+st.caption("Elige un vídeo y míralo con cajas de jugadores y balón. Solo gegen-detector, nada más.")
 
-archivo = st.file_uploader("Vídeo del partido", type=["mp4", "mov", "mkv", "avi", "webm"])
+modo = st.radio(
+    "Vídeo del partido",
+    ["Ruta en mi PC (recomendado, vídeos grandes)", "Subir archivo"],
+    horizontal=True,
+)
+archivo = None
+ruta_texto = ""
+if modo.startswith("Ruta"):
+    ruta_texto = st.text_input(
+        "Ruta completa del vídeo en tu PC",
+        placeholder=r"C:\Videos\partido.mp4",
+        help="No se copia nada por el navegador: la app lee solo el tramo "
+             "de hasta 5 minutos que elijas. Ideal para vídeos de 5 GB.",
+    )
+else:
+    archivo = st.file_uploader(
+        "Vídeo del partido", type=["mp4", "mov", "mkv", "avi", "webm"],
+        help="Para vídeos de varios GB usa mejor «Ruta en mi PC»: subirlos "
+             "por el navegador copia el archivo entero y tarda mucho.",
+    )
 
 col1, col2, col3, col4 = st.columns(4)
 inicio_min = col1.number_input("Minuto de inicio", min_value=0.0, value=0.0, step=1.0)
@@ -145,21 +196,32 @@ st.caption(
     "con GPU va mucho más rápido. Para probar en CPU, baja la duración y el muestreo."
 )
 
-if archivo is not None and st.button("Analizar"):
-    with tempfile.NamedTemporaryFile(delete=False, suffix=Path(archivo.name).suffix) as tmp:
-        for trozo in iter(lambda: archivo.read(1024 * 1024), b""):
-            tmp.write(trozo)
-        ruta_tmp = Path(tmp.name)
-    try:
-        salida, resumen = analizar(
-            ruta_tmp, inicio_min * 60, duracion_min * 60,
-            fps_muestreo, umbral, st.progress(0.0, text="Empezando…"))
-        st.session_state["salida"] = str(salida)
-        st.session_state["resumen"] = resumen
-    except Exception as error:  # mensaje claro para el usuario, sin traceback
-        st.error(f"No se pudo analizar: {error}")
-    finally:
-        ruta_tmp.unlink(missing_ok=True)
+if st.button("Analizar"):
+    tipo, valor, error = resolver_fuente(modo, archivo, ruta_texto)
+    if error:
+        st.error(error)
+    else:
+        ruta_tmp = None
+        try:
+            if tipo == "ruta":
+                ruta_video = valor  # se lee en sitio, sin copiar el archivo
+            else:
+                with tempfile.NamedTemporaryFile(
+                        delete=False, suffix=Path(valor.name).suffix) as tmp:
+                    for trozo in iter(lambda: valor.read(1024 * 1024), b""):
+                        tmp.write(trozo)
+                    ruta_tmp = Path(tmp.name)
+                ruta_video = ruta_tmp
+            salida, resumen = analizar(
+                ruta_video, inicio_min * 60, duracion_min * 60,
+                fps_muestreo, umbral, st.progress(0.0, text="Empezando…"))
+            st.session_state["salida"] = str(salida)
+            st.session_state["resumen"] = resumen
+        except Exception as error:  # mensaje claro para el usuario, sin traceback
+            st.error(f"No se pudo analizar: {error}")
+        finally:
+            if ruta_tmp is not None:
+                ruta_tmp.unlink(missing_ok=True)
 
 if "salida" in st.session_state:
     resumen = st.session_state["resumen"]

@@ -57,12 +57,20 @@ informes se rescatan de ahí cuando hagan falta. No se toca.
 
 ## Demo Streamlit: subir vídeo y ver cajas de gegen
 
-`app.py` es solo eso: subes un vídeo, eliges minuto de inicio y un
+`app.py` es solo eso: eliges un vídeo, el minuto de inicio y un
 tramo de hasta 5 minutos, y lo ves anotado con cajas de jugadores
 (celeste) y balón (amarillo) detectadas únicamente por gegen-detector,
 con su cobertura de balón y jugadores por fotograma. Los pesos se
 descargan de Hugging Face (`fattymango/gegen-detector`) al primer uso;
 no están en el repo.
+
+Para vídeos grandes (varios GB) usa la opción **«Ruta en mi PC»**:
+pegas la ruta completa del archivo (p. ej. `C:\Videos\partido.mp4`) y
+la app lo lee en sitio, solo el tramo elegido, sin copiarlo por el
+navegador. La subida por el navegador queda para archivos pequeños;
+`.streamlit/config.toml` sube el límite de Streamlit de 200 MB a
+10 GB, pero subir 5 GB por el navegador sigue siendo lento e
+innecesario en local.
 
 ```bash
 pip install -r requirements.txt

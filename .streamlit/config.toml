@@ -1,0 +1,7 @@
+# Vídeos de partido completos pesan varios GB; el límite por defecto de
+# Streamlit (200 MB) los rechaza. 10240 MB = 10 GB, con margen sobre 5 GB.
+# Aun así, para vídeos grandes es mejor la opción «Ruta en mi PC» de la
+# app: no copia el archivo por el navegador y solo lee el tramo elegido.
+[server]
+maxUploadSize = 10240
+maxMessageSize = 10240
