@@ -26,8 +26,9 @@ import cv2
 import streamlit as st
 from PIL import Image
 
-from src.lectura import (duracion_video_s, ejecutar_con_reintento,
-                         formatear_minutos, fps_saneado, validar_inicio)
+from src.lectura import (duracion_tramo_s, duracion_video_s,
+                         ejecutar_con_reintento, formatear_minutos,
+                         fps_saneado)
 from src.tracking import (construir_tracking_desde_detecciones,
                           detecciones_desde_app, posiciones_render)
 
@@ -154,9 +155,12 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
             captura.get(cv2.CAP_PROP_FRAME_COUNT), fps_video)
     finally:
         captura.release()
-    validar_inicio(inicio_s, duracion_video)
-    if duracion_video is not None:
-        duracion_s = min(duracion_s, duracion_video - inicio_s)
+    # La duración de metadatos no rechaza el minuto: hay MP4 que
+    # reportan 5,0 min para un vídeo de 2 horas. Si el minuto la
+    # supera, se intenta igualmente (seek verificado y, si falla,
+    # avance secuencial) y manda lo que se lea de verdad. El tramo
+    # solo se recorta con esa duración si es coherente con el inicio.
+    duracion_s = duracion_tramo_s(duracion_s, inicio_s, duracion_video)
 
     paso = max(1, round(fps_video / fps_muestreo))
     total = max(1, int(duracion_s * fps_muestreo))
@@ -199,11 +203,14 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
 
     (entradas, procesados, tamano), _metodo = ejecutar_con_reintento(
         abrir, inicio_s, fps_video, cv2, pasada_inferencia,
-        es_vacio=lambda resultado: resultado[1] == 0)
+        es_vacio=lambda resultado: resultado[1] == 0,
+        duracion_reportada_s=duracion_video)
     ancho, alto = tamano
 
     if procesados == 0:
-        detalle = (f" El vídeo dura {formatear_minutos(duracion_video)} min."
+        detalle = (f" Los metadatos dicen que el vídeo dura "
+                   f"{formatear_minutos(duracion_video)} min, pero esa "
+                   "duración puede ser errónea."
                    if duracion_video is not None else "")
         raise RuntimeError(
             f"No se leyó ningún fotograma desde el minuto "
@@ -243,7 +250,8 @@ def analizar(ruta_video, inicio_s, duracion_s, fps_muestreo, umbral, progreso):
 
     dibujados, _metodo = ejecutar_con_reintento(
         abrir, inicio_s, fps_video, cv2, pasada_render,
-        es_vacio=lambda resultado: resultado == 0)
+        es_vacio=lambda resultado: resultado == 0,
+        duracion_reportada_s=duracion_video)
     if dibujados == 0:
         raise RuntimeError(
             "Se analizaron los fotogramas pero no se pudo releer el "

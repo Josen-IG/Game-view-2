@@ -4,9 +4,10 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.lectura import (abrir_posicionada, duracion_video_s,
-                         ejecutar_con_reintento, fps_saneado, posicionar,
-                         validar_inicio)
+from src.lectura import (abrir_posicionada, duracion_tramo_s,
+                         duracion_video_s, ejecutar_con_reintento,
+                         fps_saneado, inicio_fuera_segun_metadatos,
+                         posicionar, validar_inicio)
 
 CV2 = SimpleNamespace(CAP_PROP_POS_MSEC=0, CAP_PROP_POS_FRAMES=1)
 FPS = 25.0
@@ -78,16 +79,56 @@ def test_duracion_desde_fotogramas():
     assert duracion_video_s(-1, 25) is None
 
 
-def test_inicio_fuera_del_video_avisa_con_la_duracion():
-    validar_inicio(60, 600)  # dentro: no pasa nada
-    validar_inicio(9999, None)  # duración desconocida: no se inventa
+def test_metadatos_no_rechazan_el_minuto():
+    # Caso real: el vídeo dura 2 horas pero los metadatos dicen
+    # 5,0 min; el minuto 25 es válido y no debe rechazarse sin
+    # intentarlo.
+    assert inicio_fuera_segun_metadatos(25 * 60, 5 * 60)
+    assert not inicio_fuera_segun_metadatos(60, 600)
+    assert not inicio_fuera_segun_metadatos(9999, None)
+    validar_inicio(25 * 60, 5 * 60)  # ya no lanza
+
+
+def test_tramo_no_se_recorta_con_metadatos_incoherentes():
+    # Inicio dentro de lo reportado: se recorta a lo que queda.
+    assert duracion_tramo_s(300, 480, 600) == 120
+    # Inicio más allá de lo reportado: metadatos erróneos o minuto
+    # fuera; no se recorta a negativo, decide la lectura.
+    assert duracion_tramo_s(300, 25 * 60, 5 * 60) == 300
+    assert duracion_tramo_s(300, 60, None) == 300
+
+
+def test_minuto_25_con_metadatos_de_5_min_en_video_de_2_horas():
+    # La captura tiene fotogramas hasta las 2 horas aunque los
+    # metadatos digan 5 min: el tramo del minuto 25 se lee.
+    for seek in ("bien", "ignorado", "eof", "clave"):
+        captura, _metodo = abrir_posicionada(
+            lambda seek=seek: CapturaFalsa(duracion_s=7200.0, seek=seek),
+            25 * 60.0, FPS, CV2, duracion_reportada_s=5 * 60.0)
+        ok, fotograma = captura.read()
+        assert ok and fotograma == int(25 * 60 * FPS), seek
+
+
+def test_minuto_realmente_fuera_da_error_claro():
+    # Vídeo realmente corto (10 min) y minuto 25: tras agotar seek
+    # y secuencial, error claro que menciona la duración reportada
+    # y que puede ser errónea.
+    def leer_uno(captura):
+        ok, _fotograma = captura.read()
+        return [1] if ok else []
+
     try:
-        validar_inicio(660, 600)
+        ejecutar_con_reintento(
+            lambda: CapturaFalsa(duracion_s=600.0, seek="bien"),
+            25 * 60.0, FPS, CV2, leer_uno,
+            es_vacio=lambda r: not r, duracion_reportada_s=600.0)
     except RuntimeError as error:
-        assert "10,0 min" in str(error)
-        assert "11,0" in str(error)
+        texto = str(error)
+        assert "25,0" in texto
+        assert "10,0 min" in texto
+        assert "errónea" in texto
     else:
-        raise AssertionError("debió avisar de inicio fuera del vídeo")
+        raise AssertionError("debió avisar de minuto fuera del vídeo")
 
 
 def test_seek_bueno_no_avanza_de_mas():

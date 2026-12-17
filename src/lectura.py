@@ -6,8 +6,13 @@ en el principio, en un fotograma clave lejano o pasado el final, y el
 primer ``read()`` devuelve vacío aunque el minuto pedido sea válido.
 
 Reglas de este módulo:
-- El minuto de inicio se valida contra la duración real si se conoce,
-  y el error dice cuánto dura el vídeo.
+- La duración de los metadatos NO rechaza el minuto de inicio:
+  algunos MP4 de VEO/cámara reportan un frame count erróneo (p. ej.
+  5,0 min para un vídeo de 2 horas) y un minuto válido quedaba
+  rechazado sin intentarlo. Si el minuto supera la duración
+  reportada se intenta igualmente el seek verificado y el avance
+  secuencial; solo hay error de «fuera del vídeo» si de verdad no
+  se llega a ningún fotograma tras agotar ambos.
 - Todo seek se verifica leyendo la posición real; si aterriza antes
   del tramo se avanza con ``grab()`` hasta el inicio exacto, y si
   aterriza mal (o el primer fotograma no se lee) se reabre el vídeo y
@@ -54,14 +59,36 @@ def formatear_minutos(segundos):
     return f"{segundos / 60:.1f}".replace(".", ",")
 
 
+def inicio_fuera_segun_metadatos(inicio_s, duracion_reportada_s):
+    """True si el minuto supera la duración de los metadatos.
+
+    Solo es una pista, no un rechazo: esa duración puede ser
+    errónea, así que el tramo se intenta igualmente y manda lo que
+    se lea de verdad."""
+    return (duracion_reportada_s is not None
+            and inicio_s >= duracion_reportada_s)
+
+
 def validar_inicio(inicio_s, duracion_s):
-    """Error claro, con la duración real, si el inicio queda fuera."""
-    if duracion_s is not None and inicio_s >= duracion_s:
-        raise RuntimeError(
-            f"El vídeo dura {formatear_minutos(duracion_s)} min y "
-            f"pediste empezar en el minuto "
-            f"{formatear_minutos(inicio_s)}. Elige un minuto de inicio "
-            f"menor que {formatear_minutos(duracion_s)}.")
+    """Ya no rechaza: la duración de metadatos no es fiable.
+
+    Se conserva por compatibilidad; devuelve si el minuto supera
+    la duración reportada, sin lanzar. El error de «fuera del
+    vídeo» solo llega tras agotar seek y avance secuencial."""
+    return inicio_fuera_segun_metadatos(inicio_s, duracion_s)
+
+
+def duracion_tramo_s(duracion_pedida_s, inicio_s, duracion_reportada_s):
+    """Duración del tramo a analizar.
+
+    Solo se recorta con la duración reportada si esta es coherente
+    con el inicio (reportada > inicio). Si el inicio ya supera lo
+    reportado, los metadatos mienten o el minuto está fuera: no se
+    recorta a un valor negativo y se deja que la lectura decida."""
+    if (duracion_reportada_s is not None
+            and duracion_reportada_s > inicio_s):
+        return min(duracion_pedida_s, duracion_reportada_s - inicio_s)
+    return duracion_pedida_s
 
 
 def _posicion_s(captura, cv2):
@@ -121,7 +148,8 @@ def posicionar(captura, inicio_s, fps_video, cv2, secuencial=False):
     return False
 
 
-def abrir_posicionada(abrir, inicio_s, fps_video, cv2):
+def abrir_posicionada(abrir, inicio_s, fps_video, cv2,
+                      duracion_reportada_s=None):
     """Abre el vídeo ya posicionado en el tramo.
 
     ``abrir`` es una función sin argumentos que devuelve una captura
@@ -136,14 +164,21 @@ def abrir_posicionada(abrir, inicio_s, fps_video, cv2):
     if posicionar(captura, inicio_s, fps_video, cv2, secuencial=True):
         return captura, "secuencial"
     captura.release()
+    detalle = ""
+    if duracion_reportada_s is not None:
+        detalle = (f" Los metadatos dicen que el vídeo dura "
+                   f"{formatear_minutos(duracion_reportada_s)} min, "
+                   "pero esa duración puede ser errónea; aun así no "
+                   "se leyó ningún fotograma en ese minuto.")
     raise RuntimeError(
         f"No se pudo llegar al minuto {formatear_minutos(inicio_s)} "
-        "del vídeo ni avanzando fotograma a fotograma. Revisa que el "
-        "minuto de inicio exista en ese vídeo.")
+        "del vídeo ni avanzando fotograma a fotograma."
+        f"{detalle} Revisa que el minuto de inicio exista en ese "
+        "vídeo.")
 
 
 def ejecutar_con_reintento(abrir, inicio_s, fps_video, cv2, operacion,
-                           es_vacio):
+                           es_vacio, duracion_reportada_s=None):
     """Ejecuta ``operacion(captura)`` sobre el tramo posicionado.
 
     Si el resultado viene vacío (el seek dijo que sí pero no se leyó
@@ -151,7 +186,9 @@ def ejecutar_con_reintento(abrir, inicio_s, fps_video, cv2, operacion,
     grab() hasta el tramo y repite la operación una vez. Devuelve
     (resultado, método).
     """
-    captura, metodo = abrir_posicionada(abrir, inicio_s, fps_video, cv2)
+    captura, metodo = abrir_posicionada(
+        abrir, inicio_s, fps_video, cv2,
+        duracion_reportada_s=duracion_reportada_s)
     try:
         resultado = operacion(captura)
     finally:
@@ -162,7 +199,20 @@ def ejecutar_con_reintento(abrir, inicio_s, fps_video, cv2, operacion,
     try:
         if not posicionar(captura, inicio_s, fps_video, cv2,
                           secuencial=True):
-            return resultado, metodo
+            # Ni seek ni secuencial llegaron a un fotograma: el
+            # minuto está fuera de verdad (o el vídeo no se lee ahí).
+            detalle = ""
+            if duracion_reportada_s is not None:
+                detalle = (f" Los metadatos dicen que el vídeo dura "
+                           f"{formatear_minutos(duracion_reportada_s)} "
+                           "min, pero esa duración puede ser errónea; "
+                           "aun así no se leyó ningún fotograma en "
+                           "ese minuto.")
+            raise RuntimeError(
+                f"No se pudo llegar al minuto "
+                f"{formatear_minutos(inicio_s)} del vídeo ni "
+                f"avanzando fotograma a fotograma.{detalle} Revisa "
+                "que el minuto de inicio exista en ese vídeo.")
         return operacion(captura), "secuencial"
     finally:
         captura.release()
